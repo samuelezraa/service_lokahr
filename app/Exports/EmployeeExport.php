@@ -3,11 +3,17 @@
 namespace App\Exports;
 
 use App\Models\Employee;
+use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
+use Maatwebsite\Excel\Concerns\ShouldAutoSize;
+use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Concerns\WithHeadings;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Events\AfterSheet;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 
-class EmployeeExport implements FromArray, WithHeadings, WithCustomCsvSettings
+class EmployeeExport implements FromArray, WithHeadings, ShouldAutoSize, WithEvents
 {
     protected array $selectedIds;
     protected array $filters;
@@ -18,23 +24,14 @@ class EmployeeExport implements FromArray, WithHeadings, WithCustomCsvSettings
         $this->filters = $filters;
     }
 
-    public function getCsvSettings(): array
-    {
-        return [
-            'delimiter'              => ';',
-            'use_bom'                => true,
-            'output_encoding'        => 'UTF-8',
-        ];
-    }
-
     public function array(): array
     {
         $query = Employee::with([
-            'department', 
-            'subDepartment', 
-            'position', 
-            'grade', 
-            'workScheduleScheme'
+            'department',
+            'subDepartment',
+            'position',
+            'grade',
+            'workScheduleScheme',
         ]);
 
         // 1. Jika ada baris yang dicentang (checkbox), export berdasarkan ID terpilih
@@ -78,17 +75,17 @@ class EmployeeExport implements FromArray, WithHeadings, WithCustomCsvSettings
                 $emp->employee_id,
                 $emp->nip,
                 $emp->full_name,
-                $emp->email,
+                $emp->email ?? '-',
                 $emp->phone,
-                $emp->department?->name,
-                $emp->subDepartment?->name,
-                $emp->position?->title ?? $emp->position?->name,
-                $emp->grade?->name,
-                $emp->workScheduleScheme?->name,
-                $emp->join_date,
-                $emp->birth_date,
-                $emp->age_years !== null ? (int) floor($emp->age_years) : null,
-                $emp->work_duration_months !== null ? (int) floor($emp->work_duration_months) : null,
+                $emp->department?->name ?? '-',
+                $emp->subDepartment?->name ?? '-',
+                $emp->position?->title ?? $emp->position?->name ?? '-',
+                $emp->grade?->name ?? '-',
+                $emp->workScheduleScheme?->name ?? '-',
+                $emp->join_date ? Carbon::parse($emp->join_date)->format('d-m-Y') : '-',
+                $emp->birth_date ? Carbon::parse($emp->birth_date)->format('d-m-Y') : '-',
+                $emp->age_years !== null ? (int) floor($emp->age_years) : 0,
+                $emp->work_duration_months !== null ? (int) floor($emp->work_duration_months) : 0,
                 $emp->is_active ? 'Aktif' : 'Non Aktif',
             ];
         }
@@ -99,21 +96,47 @@ class EmployeeExport implements FromArray, WithHeadings, WithCustomCsvSettings
     public function headings(): array
     {
         return [
-            'ID Karyawan', 
-            'NIP', 
-            'Nama', 
-            'Email', 
-            'No. Telepon', 
-            'Departemen', 
-            'Sub Departemen', 
-            'POS', 
-            'Grade', 
-            'Skema Hari Kerja', 
-            'Tanggal Bergabung', 
-            'Tanggal Lahir', 
-            'Umur (Thn)', 
-            'Lama Kerja (Bln)', 
-            'Status'
+            'ID Karyawan',
+            'NIP',
+            'Nama',
+            'Email',
+            'No. Telepon',
+            'Departemen',
+            'Sub Departemen',
+            'POS',
+            'Grade',
+            'Skema Hari Kerja',
+            'Tanggal Bergabung',
+            'Tanggal Lahir',
+            'Umur (Thn)',
+            'Lama Kerja (Bln)',
+            'Status',
+        ];
+    }
+
+    public function registerEvents(): array
+    {
+        return [
+            AfterSheet::class => function (AfterSheet $event) {
+                $sheet = $event->sheet->getDelegate();
+                $sheet->getStyle('A1:O1')->applyFromArray([
+                    'font' => ['bold' => true],
+                    'alignment' => [
+                        'horizontal' => Alignment::HORIZONTAL_CENTER,
+                        'vertical'   => Alignment::VERTICAL_CENTER,
+                    ],
+                    'fill' => [
+                        'fillType'   => Fill::FILL_SOLID,
+                        'startColor' => ['rgb' => 'F3F4F6'],
+                    ],
+                    'borders' => [
+                        'allBorders' => [
+                            'borderStyle' => Border::BORDER_THIN,
+                            'color'       => ['rgb' => 'D1D5DB'],
+                        ],
+                    ],
+                ]);
+            },
         ];
     }
 }

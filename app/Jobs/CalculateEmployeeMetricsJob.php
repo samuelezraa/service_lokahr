@@ -3,12 +3,13 @@
 namespace App\Jobs;
 
 use App\Models\Employee;
+use Carbon\Carbon;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Carbon\Carbon;
+use Illuminate\Support\Facades\Log;
 
 class CalculateEmployeeMetricsJob implements ShouldQueue
 {
@@ -16,8 +17,11 @@ class CalculateEmployeeMetricsJob implements ShouldQueue
 
     public function handle(): void
     {
+        Log::info('CalculateEmployeeMetricsJob dimulai.');
+
         $employees = Employee::all();
         $now = Carbon::now();
+        $updatedCount = 0;
 
         foreach ($employees as $employee) {
             $ageYears = null;
@@ -37,6 +41,10 @@ class CalculateEmployeeMetricsJob implements ShouldQueue
                 'age_years'            => $ageYears,
                 'work_duration_months' => $workMonths,
             ]);
+
+            $updatedCount++;
         }
+
+        Log::info("CalculateEmployeeMetricsJob selesai. Total karyawan diperbarui: {$updatedCount}.");
     }
 }

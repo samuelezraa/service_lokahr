@@ -49,14 +49,14 @@ class SubDepartmentController extends Controller
     {
         $validated = $request->validate([
             'department_code' => 'required|exists:departments,code',
-            'code'            => ['required', 'string', 'regex:/^DS\d{3}$/', 'unique:sub_departments,code'],
+            'code'            => ['required', 'string', 'max:8', 'unique:sub_departments,code'],
             'name'            => ['required', 'string', 'max:255', 'unique:sub_departments,name'],
             'is_active'       => 'boolean',
         ], [
             'department_code.required' => 'Pilih Departemen induk',
             'department_code.exists'   => 'Departemen induk tidak ditemukan',
             'code.required'            => 'ID Sub Departemen wajib diisi',
-            'code.regex'               => 'Format ID Sub Departemen harus DSXXX (contoh: DS072)',
+            'code.max'                 => 'ID Sub Departemen maksimal 8 karakter',
             'code.unique'              => 'ID Sub Departemen sudah digunakan',
             'name.required'            => 'Nama Sub Departemen wajib diisi',
             'name.unique'              => 'Nama Sub Departemen sudah digunakan',
@@ -92,14 +92,14 @@ class SubDepartmentController extends Controller
 
         $validated = $request->validate([
             'department_code' => 'required|exists:departments,code',
-            'code'            => ['required', 'string', 'regex:/^DS\d{3}$/', 'unique:sub_departments,code,' . $subDepartment->id],
+            'code'            => ['required', 'string', 'max:8', 'unique:sub_departments,code,' . $subDepartment->id],
             'name'            => ['required', 'string', 'max:255', 'unique:sub_departments,name,' . $subDepartment->id],
             'is_active'       => 'boolean',
         ], [
             'department_code.required' => 'Pilih Departemen induk',
             'department_code.exists'   => 'Departemen induk tidak ditemukan',
             'code.required'            => 'ID Sub Departemen wajib diisi',
-            'code.regex'               => 'Format ID Sub Departemen harus DSXXX (contoh: DS072)',
+            'code.max'                 => 'ID Sub Departemen maksimal 8 karakter',
             'code.unique'              => 'ID Sub Departemen sudah digunakan',
             'name.required'            => 'Nama Sub Departemen wajib diisi',
             'name.unique'              => 'Nama Sub Departemen sudah digunakan',

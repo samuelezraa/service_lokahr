@@ -9,9 +9,10 @@ use Spatie\Activitylog\Traits\LogsActivity;
 
 class EmployeeAttendance extends Model
 {
-   use HasFactory, LogsActivity;
+    use HasFactory, LogsActivity;
 
     protected $fillable = [
+        'employee_id',
         'period_code',
         'nip',
         'employee_name',

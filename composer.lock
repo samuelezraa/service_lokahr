@@ -2319,7 +2319,7 @@
             "keywords": [
                 "PHPExcel",
                 "batch",
-                "csv",
+                "xlsx",
                 "excel",
                 "export",
                 "import",

@@ -3,12 +3,17 @@
 namespace App\Exports;
 
 use App\Models\Schedule;
+use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
-use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Concerns\WithEvents;
+use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Events\AfterSheet;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 
-class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCustomCsvSettings
+class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithEvents
 {
     protected array $selectedIds;
     protected array $filters;
@@ -19,28 +24,53 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
         $this->filters = $filters;
     }
 
-    public function getCsvSettings(): array
+    private function formatTime($time): string
     {
-        return [
-            'delimiter' => ';',
-            'use_bom'   => true,
-        ];
+        if ($time === null || $time === '') {
+            return '00:00:00';
+        }
+
+        $val = trim((string) $time);
+        if ($val === '' || $val === '-') {
+            return '00:00:00';
+        }
+
+        try {
+            if (is_numeric($val)) {
+                return Carbon::instance(\PhpOffice\PhpSpreadsheet\Shared\Date::excelToDateTimeObject((float) $val))->format('H:i:s');
+            }
+
+            return Carbon::parse($val)->format('H:i:s');
+        } catch (\Exception $e) {
+            return '00:00:00';
+        }
     }
 
     public function array(): array
     {
-        $query = Schedule::with(['employee.department', 'employee.subDepartment', 'department', 'subDepartment', 'scheduleDetails'])
+        $query = Schedule::with([
+            'employee.department',
+            'employee.subDepartment',
+            'employee.workScheduleScheme',
+            'department',
+            'subDepartment',
+            'scheduleDetails',
+        ])
             ->whereNotNull('employee_id')
             ->where('is_active', true)
             ->whereHas('employee', function ($empQ) {
                 $empQ->where('is_active', true);
+            })
+            ->whereHas('employee.workScheduleScheme', function ($schemeQ) {
+                $schemeQ->where('name', 'like', '%5-2%')
+                        ->orWhere('code', 'like', '%5-2%')
+                        ->orWhere('name', 'like', '%52%');
             });
 
         if (!empty($this->selectedIds)) {
             $query->whereIn('id', $this->selectedIds);
         }
 
-        // Filter Search
         if (!empty($this->filters['search'])) {
             $search = trim((string) $this->filters['search']);
             $query->where(function ($q) use ($search) {
@@ -54,26 +84,23 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
             });
         }
 
-        // Filter Departemen
         if (!empty($this->filters['department_id'])) {
             $query->where('department_id', $this->filters['department_id']);
         }
 
-        // Filter Sub Departemen
         if (!empty($this->filters['sub_department_id'])) {
             $query->where('sub_department_id', $this->filters['sub_department_id']);
         }
 
-        // Urutkan dari terbaru lalu deduplikasi berdasarkan NIP + Nama + Dept + SubDept
-        $schedules = $query->latest('id')
+        $schedules = $query->orderByDesc('id')
             ->get()
-            ->unique(function ($schedule) {
-                $nip = strtolower(trim((string) ($schedule->employee?->nip ?? $schedule->nip ?? $schedule->employee?->employee_id ?? '')));
-                $name = strtolower(trim((string) ($schedule->employee?->full_name ?? $schedule->employee_name ?? '')));
-                $dept = strtolower(trim((string) ($schedule->employee?->department?->name ?? $schedule->department_name ?? $schedule->department?->name ?? '')));
-                $subDept = strtolower(trim((string) ($schedule->employee?->subDepartment?->name ?? $schedule->sub_department_name ?? $schedule->subDepartment?->name ?? '')));
-
-                return implode('|', [$nip, $name, $dept, $subDept]);
+            ->groupBy(function ($schedule) {
+                return (string) ($schedule->employee_id ?? $schedule->employee?->employee_id ?? $schedule->nip ?? $schedule->id);
+            })
+            ->map(function ($group) {
+                // Prioritaskan baris schedule yang sudah punya scheduleDetails; jika tidak ada, ambil id terbaru
+                return $group->first(fn ($item) => $item->scheduleDetails && $item->scheduleDetails->count() > 0)
+                    ?? $group->first();
             })
             ->values();
 
@@ -81,10 +108,12 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
         $days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
         foreach ($schedules as $schedule) {
-            $details = $schedule->scheduleDetails->keyBy('day_of_week');
+            $details = $schedule->scheduleDetails->keyBy(function ($item) {
+                return strtolower(trim((string) $item->day_of_week));
+            });
 
             $row = [
-                $schedule->employee?->nip ?? $schedule->nip ?? $schedule->employee?->employee_id ?? '-',
+                $schedule->employee?->employee_id ?? $schedule->employee?->nip ?? $schedule->nip ?? '-',
                 $schedule->employee?->full_name ?? $schedule->employee_name ?? '-',
                 $schedule->employee?->department?->name ?? $schedule->department_name ?? $schedule->department?->name ?? '-',
                 $schedule->employee?->subDepartment?->name ?? $schedule->sub_department_name ?? $schedule->subDepartment?->name ?? '-',
@@ -92,15 +121,26 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
 
             foreach ($days as $day) {
                 $dayDetail = $details->get($day);
-                $row[] = ($dayDetail && $dayDetail->is_active && $dayDetail->check_in_time)
-                    ? $dayDetail->check_in_time
-                    : '00:00:00';
-                $row[] = ($dayDetail && $dayDetail->is_active && $dayDetail->check_out_time)
-                    ? $dayDetail->check_out_time
-                    : '00:00:00';
-            }
 
-            $row[] = 'Aktif';
+                $isInactive = $dayDetail && ($dayDetail->is_active === false || (int) $dayDetail->is_active === 0);
+
+                $rawIn = $isInactive
+                    ? '00:00:00'
+                    : ($dayDetail?->check_in_time
+                        ?? $dayDetail?->start_time
+                        ?? $dayDetail?->jam_masuk
+                        ?? '00:00:00');
+
+                $rawOut = $isInactive
+                    ? '00:00:00'
+                    : ($dayDetail?->check_out_time
+                        ?? $dayDetail?->end_time
+                        ?? $dayDetail?->jam_keluar
+                        ?? '00:00:00');
+
+                $row[] = $this->formatTime($rawIn);
+                $row[] = $this->formatTime($rawOut);
+            }
 
             $data[] = $row;
         }
@@ -111,7 +151,7 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
     public function headings(): array
     {
         return [
-            'NIP',
+            'ID Karyawan',
             'Nama Karyawan',
             'Departemen',
             'Sub Departemen',
@@ -122,7 +162,32 @@ class ScheduleExport implements FromArray, WithHeadings, ShouldAutoSize, WithCus
             'Jumat Masuk', 'Jumat Keluar',
             'Sabtu Masuk', 'Sabtu Keluar',
             'Minggu Masuk', 'Minggu Keluar',
-            'Status',
+        ];
+    }
+
+    public function registerEvents(): array
+    {
+        return [
+            AfterSheet::class => function (AfterSheet $event) {
+                $sheet = $event->sheet->getDelegate();
+                $sheet->getStyle('A1:R1')->applyFromArray([
+                    'font' => ['bold' => true],
+                    'alignment' => [
+                        'horizontal' => Alignment::HORIZONTAL_CENTER,
+                        'vertical'   => Alignment::VERTICAL_CENTER,
+                    ],
+                    'fill' => [
+                        'fillType'   => Fill::FILL_SOLID,
+                        'startColor' => ['rgb' => 'F3F4F6'],
+                    ],
+                    'borders' => [
+                        'allBorders' => [
+                            'borderStyle' => Border::BORDER_THIN,
+                            'color'       => ['rgb' => 'D1D5DB'],
+                        ],
+                    ],
+                ]);
+            },
         ];
     }
 }

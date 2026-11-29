@@ -11,6 +11,7 @@ use App\Models\Period;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Maatwebsite\Excel\Facades\Excel;
+use Maatwebsite\Excel\Excel as ExcelWriter;
 
 class PivotReportController extends Controller
 {
@@ -241,11 +242,12 @@ class PivotReportController extends Controller
         $grade     = $request->query('grade');
         $skema     = $request->query('skema');
 
-        $fileName = 'laporan-pivot-' . date('Y-m-d') . '.csv';
+        $fileName = 'laporan-pivot-' . date('Y-m-d') . '.xlsx';
 
-        return Excel::download(
+       return Excel::download(
             new PivotReportExport($search, $periode, $startDate, $endDate, $dept, $subDept, $pos, $grade, $skema),
-            $fileName
+            $fileName,
+            ExcelWriter::XLSX
         );
     }
 }

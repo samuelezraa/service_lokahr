@@ -131,7 +131,7 @@ class EmployeeImport implements ToArray, WithHeadingRow
             $hasImportedRow = false;
 
             foreach ($array as $index => $row) {
-                $rowNumber = $index + 2; // +2 karena baris 1 adalah header/heading
+                $rowNumber = $index + 2;
 
                 $rawEmpId     = trim((string) ($row['id_karyawan'] ?? $row['employee_id'] ?? ''));
                 $rawNip       = trim((string) ($row['nip'] ?? ''));
@@ -146,7 +146,6 @@ class EmployeeImport implements ToArray, WithHeadingRow
                 $rawJoinDate  = $row['tanggal_bergabung'] ?? $row['join_date'] ?? null;
                 $rawBirthDate = $row['tanggal_lahir'] ?? $row['birth_date'] ?? null;
 
-                // Lewati baris yang seluruhnya kosong
                 $isAllEmpty =
                     $rawEmpId === '' &&
                     $rawNip === '' &&
@@ -165,12 +164,12 @@ class EmployeeImport implements ToArray, WithHeadingRow
                     continue;
                 }
 
-                // 1. Kolom ID Karyawan (wajib, 4 digit angka, unik)
+              // 1. Kolom ID Karyawan (wajib, maksimal 6 digit angka, unik)
                 if ($rawEmpId === '') {
                     throw new \Exception("Baris {$rowNumber} - Kolom ID Karyawan: wajib diisi.");
                 }
-                if (!preg_match('/^\d{4}$/', $rawEmpId)) {
-                    throw new \Exception("Baris {$rowNumber} - Kolom ID Karyawan ('{$rawEmpId}'): harus berupa 4 digit angka.");
+                if (!preg_match('/^\d{1,6}$/', $rawEmpId)) {
+                    throw new \Exception("Baris {$rowNumber} - Kolom ID Karyawan ('{$rawEmpId}'): maksimal 6 digit angka.");
                 }
                 if (in_array($rawEmpId, $seenEmployeeIds, true)) {
                     throw new \Exception("Baris {$rowNumber} - Kolom ID Karyawan ('{$rawEmpId}'): duplikat dengan baris lain di file import.");
@@ -179,12 +178,12 @@ class EmployeeImport implements ToArray, WithHeadingRow
                     throw new \Exception("Baris {$rowNumber} - Kolom ID Karyawan ('{$rawEmpId}'): sudah terdaftar di database.");
                 }
 
-                // 2. Kolom NIP (wajib, 9 digit angka, unik)
+                // 2. Kolom NIP (wajib, format XX-XXXX-XX maksimal 12 karakter, unik)
                 if ($rawNip === '') {
                     throw new \Exception("Baris {$rowNumber} - Kolom NIP: wajib diisi.");
                 }
-                if (!preg_match('/^\d{9}$/', $rawNip)) {
-                    throw new \Exception("Baris {$rowNumber} - Kolom NIP ('{$rawNip}'): harus berupa 9 digit angka.");
+                if (strlen($rawNip) > 12 || !preg_match('/^\d{2}-\d{4}-\d{2,4}$/', $rawNip)) {
+                    throw new \Exception("Baris {$rowNumber} - Kolom NIP ('{$rawNip}'): format harus XX-XXXX-XX (maksimal 12 karakter).");
                 }
                 if (in_array($rawNip, $seenNips, true)) {
                     throw new \Exception("Baris {$rowNumber} - Kolom NIP ('{$rawNip}'): duplikat dengan baris lain di file import.");
@@ -283,13 +282,11 @@ class EmployeeImport implements ToArray, WithHeadingRow
                     throw new \Exception("Baris {$rowNumber} - Kolom Tanggal Lahir ('" . trim((string) $rawBirthDate) . "'): format tanggal tidak valid.");
                 }
 
-                // Catat nilai unik yang sudah lolos validasi pada file ini
                 $seenEmployeeIds[] = $rawEmpId;
                 $seenNips[]        = $rawNip;
                 $seenPhones[]      = $phone;
                 $hasImportedRow    = true;
 
-                // Hitung langsung Umur & Lama Kerja (dibulatkan ke bawah tanpa koma)
                 $now                = Carbon::now();
                 $ageYears           = (int) floor(Carbon::parse($birthDate)->diffInYears($now));
                 $workDurationMonths = (int) floor(Carbon::parse($joinDate)->diffInMonths($now));

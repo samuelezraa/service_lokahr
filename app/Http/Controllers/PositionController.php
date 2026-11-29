@@ -111,19 +111,18 @@ class PositionController extends Controller
         ]);
 
         $validated = $request->validate([
-            'code'                => ['required', 'string', 'regex:/^POS\d{1,4}$/', 'unique:positions,code'],
+            'code'                => ['required', 'string', 'max:20', 'unique:positions,code'],
             'title'               => ['required', 'string', 'max:255', 'unique:positions,title'],
             'department_code'     => 'nullable|string',
             'sub_department_code' => 'nullable|string',
             'is_active'           => 'boolean',
         ], [
             'code.required'  => 'ID POS wajib diisi.',
-            'code.regex'     => 'Format ID POS harus diawali POS dan diikuti 1 sampai 4 digit angka (contoh: POS01).',
+            'code.max'       => 'ID POS maksimal 20 karakter.',
             'code.unique'    => 'ID POS sudah digunakan. Gunakan ID lain yang belum terdaftar.',
             'title.required' => 'Nama POS wajib diisi.',
             'title.unique'   => 'Nama POS sudah digunakan. Gunakan nama lain yang belum terdaftar.',
         ]);
-
         $position = Position::create($validated);
 
         return response()->json([

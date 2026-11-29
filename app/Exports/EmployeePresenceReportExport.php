@@ -3,15 +3,17 @@
 namespace App\Exports;
 
 use App\Models\Department;
+use App\Models\Employee;
+use App\Models\EmployeeAttendanceDetail;
 use App\Models\Period;
-use App\Models\AttendanceLogDetail;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
-use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithStyles;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class EmployeePresenceReportExport implements FromArray, WithHeadings, ShouldAutoSize, WithCustomCsvSettings
+class EmployeePresenceReportExport implements FromArray, WithHeadings, ShouldAutoSize, WithStyles
 {
     protected ?string $search;
     protected ?string $periode;
@@ -30,11 +32,12 @@ class EmployeePresenceReportExport implements FromArray, WithHeadings, ShouldAut
         $this->endDate   = $endDate;
     }
 
-    public function getCsvSettings(): array
+    public function styles(Worksheet $sheet): array
     {
+        $lastRow = $sheet->getHighestRow();
         return [
-            'delimiter' => ';',
-            'use_bom'   => true,
+            1        => ['font' => ['bold' => true]],
+            $lastRow => ['font' => ['bold' => true]],
         ];
     }
 
@@ -54,65 +57,98 @@ class EmployeePresenceReportExport implements FromArray, WithHeadings, ShouldAut
             }
         }
 
-        $isDateFiltered = (bool) ($effectiveStart || $effectiveEnd || !empty($this->periode));
+        $detailQuery = EmployeeAttendanceDetail::with(['employeeAttendance'])
+            ->where(function ($q) {
+                $q->whereIn('attendance_status', ['Berangkat', 'Masuk', 'Hadir'])
+                  ->orWhere(function ($q2) {
+                      $q2->whereNotNull('actual_check_in')
+                         ->where('actual_check_in', '!=', '00:00:00');
+                  })
+                  ->orWhere(function ($q3) {
+                      $q3->whereNotNull('actual_check_out')
+                         ->where('actual_check_out', '!=', '00:00:00');
+                  });
+            });
 
-        $applyDateFilter = function ($q) use ($effectiveStart, $effectiveEnd) {
-            if ($effectiveStart && $effectiveEnd) {
-                $q->whereBetween('date', [$effectiveStart, $effectiveEnd]);
-            } elseif ($effectiveStart) {
-                $q->whereDate('date', '>=', $effectiveStart);
-            } elseif ($effectiveEnd) {
-                $q->whereDate('date', '<=', $effectiveEnd);
-            } elseif (!empty($this->periode)) {
-                $q->where('date', 'like', "{$this->periode}%");
-            }
-        };
-
-        $query = Department::query();
-
-        if (!empty($this->search)) {
-            $query->where('name', 'like', "%{$this->search}%");
+        if ($effectiveStart && $effectiveEnd) {
+            $detailQuery->whereBetween('date', [$effectiveStart, $effectiveEnd]);
+        } elseif ($effectiveStart) {
+            $detailQuery->whereDate('date', '>=', $effectiveStart);
+        } elseif ($effectiveEnd) {
+            $detailQuery->whereDate('date', '<=', $effectiveEnd);
+        } elseif (!empty($this->periode)) {
+            $periode = $this->periode;
+            $detailQuery->whereHas('employeeAttendance', function ($q) use ($periode) {
+                $q->where('period_code', $periode);
+            });
         }
 
-        $departments = $query->orderBy('name')->get();
+        $allDetails = $detailQuery->get();
+
+        $activeEmployees = Employee::with('department')
+            ->where('is_active', true)
+            ->get();
+
+        $empByNip  = $activeEmployees->keyBy(fn ($e) => strtolower(trim((string) $e->nip)));
+        $empByCode = $activeEmployees->keyBy(fn ($e) => strtolower(trim((string) $e->employee_id)));
+
+        $deptQuery = Department::query();
+        if (!empty($this->search)) {
+            $deptQuery->where('name', 'like', "%{$this->search}%");
+        }
+        $departments = $deptQuery->orderBy('name')->get();
+
         $data = [];
         $index = 1;
         $grandTotalPax = 0;
 
         foreach ($departments as $dept) {
-            $paxQuery = AttendanceLogDetail::where(function ($q) use ($dept) {
-                $q->where('department_id', $dept->id)
-                  ->orWhere('department_name', $dept->name)
-                  ->orWhereHas('employee', function ($empQ) use ($dept) {
-                      $empQ->where('department_id', $dept->id);
-                  });
-            });
+            $deptNameLower = strtolower(trim((string) $dept->name));
 
-            if ($isDateFiltered) {
-                $applyDateFilter($paxQuery);
-            }
-
-           $logs = (clone $paxQuery)->with('employee')->get();
-
-            $totalPax = $logs->map(function ($log) {
-                $nip = trim((string) ($log->nip ?? ''));
-                if ($nip !== '') {
-                    return 'nip:' . strtolower($nip);
+            $totalPax = $allDetails->map(function ($item) use ($dept, $deptNameLower, $empByNip, $empByCode) {
+                $att = $item->employeeAttendance;
+                if (!$att) {
+                    return null;
                 }
-                if ($log->employee?->id) {
-                    return 'emp:' . $log->employee->id;
+
+                $nipKey  = strtolower(trim((string) ($att->nip ?? '')));
+                $codeKey = strtolower(trim((string) ($att->employee_id ?? '')));
+
+                $emp = ($nipKey !== '' ? $empByNip->get($nipKey) : null)
+                    ?? ($codeKey !== '' ? $empByCode->get($codeKey) : null);
+
+                if (!$emp) {
+                    return null;
                 }
-                $name = trim((string) ($log->employee_name ?? $log->employee?->full_name ?? ''));
-                return $name !== '' ? 'name:' . strtolower($name) : null;
+
+                $empDeptId   = (int) ($emp->department_id ?? 0);
+                $attDeptName = strtolower(trim((string) ($att->department_name ?? '')));
+
+                $belongsToDept = ($empDeptId === (int) $dept->id)
+                    || ($attDeptName !== '' && $attDeptName === $deptNameLower);
+
+                if (!$belongsToDept) {
+                    return null;
+                }
+
+                $dateStr = $item->date ? Carbon::parse($item->date)->format('Y-m-d') : '';
+                if ($dateStr === '') {
+                    return null;
+                }
+
+                return $dateStr . '|emp:' . $emp->id;
             })->filter()->unique()->count();
 
-            $totalPax = (int) $totalPax;
+            if ($totalPax <= 0) {
+                continue;
+            }
+
             $grandTotalPax += $totalPax;
 
             $data[] = [
                 $index++,
                 $dept->name ?? '-',
-                $totalPax,
+                (int) $totalPax,
             ];
         }
 

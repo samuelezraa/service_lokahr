@@ -2,12 +2,14 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Department;
-use App\Models\Period;
-use App\Models\AttendanceLogDetail;
 use App\Exports\EmployeePresenceReportExport;
+use App\Models\Department;
+use App\Models\Employee;
+use App\Models\EmployeeAttendanceDetail;
+use App\Models\Period;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Maatwebsite\Excel\Excel as ExcelWriter;
 use Maatwebsite\Excel\Facades\Excel;
 
 class EmployeePresenceReportController extends Controller
@@ -15,7 +17,7 @@ class EmployeePresenceReportController extends Controller
     /**
      * GET /api/reports/employee-presence
      */
-   public function index(Request $request)
+    public function index(Request $request)
     {
         $search    = $request->input('search');
         $startDate = $request->input('start_date');
@@ -23,7 +25,6 @@ class EmployeePresenceReportController extends Controller
         $periode   = $request->input('periode');
         $perPage   = (int) $request->input('per_page', 25);
 
-        // 1. Resolusi Rentang Tanggal (dari Range Tanggal atau Master Period)
         $effectiveStart = !empty($startDate) ? Carbon::parse($startDate)->format('Y-m-d') : null;
         $effectiveEnd   = !empty($endDate) ? Carbon::parse($endDate)->format('Y-m-d') : null;
 
@@ -38,99 +39,113 @@ class EmployeePresenceReportController extends Controller
             }
         }
 
-        $isDateFiltered = (bool) ($effectiveStart || $effectiveEnd || !empty($periode));
-
-        // Helper closure untuk menerapkan filter tanggal ke query AttendanceLogDetail
-        $applyDateFilter = function ($q) use ($effectiveStart, $effectiveEnd, $periode) {
-            if ($effectiveStart && $effectiveEnd) {
-                $q->whereBetween('date', [$effectiveStart, $effectiveEnd]);
-            } elseif ($effectiveStart) {
-                $q->whereDate('date', '>=', $effectiveStart);
-            } elseif ($effectiveEnd) {
-                $q->whereDate('date', '<=', $effectiveEnd);
-            } elseif (!empty($periode)) {
-                $q->where('date', 'like', "{$periode}%");
-            }
-        };
-
-        // Helper closure untuk mencocokkan log kehadiran milik suatu departemen
-        $applyDeptFilter = function ($q, $dept) {
-            $q->where(function ($sub) use ($dept) {
-                $sub->where('department_id', $dept->id)
-                    ->orWhere('department_name', $dept->name)
-                    ->orWhereHas('employee', function ($empQ) use ($dept) {
-                        $empQ->where('department_id', $dept->id);
-                    });
+        // Ambil detail kehadiran dari EmployeeAttendanceDetail yang berstatus masuk / punya jam absen aktual
+        $detailQuery = EmployeeAttendanceDetail::with(['employeeAttendance'])
+            ->where(function ($q) {
+                $q->whereIn('attendance_status', ['Berangkat', 'Masuk', 'Hadir'])
+                  ->orWhere(function ($q2) {
+                      $q2->whereNotNull('actual_check_in')
+                         ->where('actual_check_in', '!=', '00:00:00');
+                  })
+                  ->orWhere(function ($q3) {
+                      $q3->whereNotNull('actual_check_out')
+                         ->where('actual_check_out', '!=', '00:00:00');
+                  });
             });
-        };
 
-        $query = Department::query();
-
-        if (!empty($search)) {
-            $query->where('name', 'like', "%{$search}%");
+        if ($effectiveStart && $effectiveEnd) {
+            $detailQuery->whereBetween('date', [$effectiveStart, $effectiveEnd]);
+        } elseif ($effectiveStart) {
+            $detailQuery->whereDate('date', '>=', $effectiveStart);
+        } elseif ($effectiveEnd) {
+            $detailQuery->whereDate('date', '<=', $effectiveEnd);
+        } elseif (!empty($periode)) {
+            $detailQuery->whereHas('employeeAttendance', function ($q) use ($periode) {
+                $q->where('period_code', $periode);
+            });
         }
 
-        // Konsisten: selalu hanya tampilkan departemen yang memiliki data log kehadiran
-        $query->whereHas('employees.attendanceLogDetails', function ($q) use ($isDateFiltered, $applyDateFilter) {
-            if ($isDateFiltered) {
-                $applyDateFilter($q);
-            }
-        });
+        $allDetails = $detailQuery->get();
 
-        $paginated = $query->paginate($perPage);
+        // Petakan karyawan aktif untuk mencocokkan departemen & menyaring karyawan nonaktif
+        $activeEmployees = Employee::with('department')
+            ->where('is_active', true)
+            ->get();
 
-        // 4. Mapping data & kalkulasi total pax murni dari AttendanceLogDetail
-        $mappedItems = collect($paginated->items())->map(function ($dept) use ($isDateFiltered, $applyDateFilter, $applyDeptFilter) {
-            $paxQuery = AttendanceLogDetail::query();
-            $applyDeptFilter($paxQuery, $dept);
+        $empByNip  = $activeEmployees->keyBy(fn ($e) => strtolower(trim((string) $e->nip)));
+        $empByCode = $activeEmployees->keyBy(fn ($e) => strtolower(trim((string) $e->employee_id)));
 
-            if ($isDateFiltered) {
-                $applyDateFilter($paxQuery);
-            }
+        $deptQuery = Department::query();
+        if (!empty($search)) {
+            $deptQuery->where('name', 'like', "%{$search}%");
+        }
+        $departments = $deptQuery->orderBy('name')->get();
 
-            $totalPax = $paxQuery->distinct('nip')->count('nip');
+        // Hitung Total Pax per departemen (1 karyawan x 1 hari masuk = 1 pax)
+        $allDeptRows = $departments->map(function ($dept) use ($allDetails, $empByNip, $empByCode) {
+            $deptNameLower = strtolower(trim((string) $dept->name));
+
+            $totalPax = $allDetails->map(function ($item) use ($dept, $deptNameLower, $empByNip, $empByCode) {
+                $att = $item->employeeAttendance;
+                if (!$att) {
+                    return null;
+                }
+
+                $nipKey  = strtolower(trim((string) ($att->nip ?? '')));
+                $codeKey = strtolower(trim((string) ($att->employee_id ?? '')));
+
+                $emp = ($nipKey !== '' ? $empByNip->get($nipKey) : null)
+                    ?? ($codeKey !== '' ? $empByCode->get($codeKey) : null);
+
+                if (!$emp) {
+                    return null;
+                }
+
+                $empDeptId   = (int) ($emp->department_id ?? 0);
+                $attDeptName = strtolower(trim((string) ($att->department_name ?? '')));
+
+                $belongsToDept = ($empDeptId === (int) $dept->id)
+                    || ($attDeptName !== '' && $attDeptName === $deptNameLower);
+
+                if (!$belongsToDept) {
+                    return null;
+                }
+
+                $dateStr = $item->date ? Carbon::parse($item->date)->format('Y-m-d') : '';
+                if ($dateStr === '') {
+                    return null;
+                }
+
+                return $dateStr . '|emp:' . $emp->id;
+            })->filter()->unique()->count();
 
             return [
                 'id'         => (string) $dept->id,
                 'department' => $dept->name,
-                'totalPax'   => $totalPax,
+                'totalPax'   => (int) $totalPax,
             ];
-        });
+        })->filter(fn ($row) => $row['totalPax'] > 0)->values();
 
-        // 5. Hitung Grand Total Pax seluruh departemen sesuai filter aktif
-        $grandTotalQuery = Department::query();
-        if (!empty($search)) {
-            $grandTotalQuery->where('name', 'like', "%{$search}%");
-        }
-        $grandTotalQuery->whereHas('employees.attendanceLogDetails', function ($q) use ($isDateFiltered, $applyDateFilter) {
-            if ($isDateFiltered) {
-                $applyDateFilter($q);
-            }
-        });
+        $grandTotalPax = (int) $allDeptRows->sum('totalPax');
 
-        $grandTotalPax = $grandTotalQuery->get()->sum(function ($dept) use ($isDateFiltered, $applyDateFilter, $applyDeptFilter) {
-            $paxQuery = AttendanceLogDetail::query();
-            $applyDeptFilter($paxQuery, $dept);
-
-            if ($isDateFiltered) {
-                $applyDateFilter($paxQuery);
-            }
-
-            return $paxQuery->distinct('nip')->count('nip');
-        });
+        $total       = $allDeptRows->count();
+        $lastPage    = max(1, (int) ceil($total / max(1, $perPage)));
+        $currentPage = min(max(1, (int) $request->input('page', 1)), $lastPage);
+        $offset      = ($currentPage - 1) * $perPage;
+        $pagedItems  = $allDeptRows->slice($offset, $perPage)->values();
 
         return response()->json([
             'success'       => true,
-            'data'          => $mappedItems,
+            'data'          => $pagedItems,
             'grandTotalPax' => $grandTotalPax,
             'meta'          => [
-                'current_page' => $paginated->currentPage(),
-                'from'         => $paginated->firstItem(),
-                'last_page'    => $paginated->lastPage(),
-                'per_page'     => $paginated->perPage(),
-                'to'           => $paginated->lastItem(),
-                'total'        => $paginated->total(),
-            ]
+                'current_page' => $currentPage,
+                'from'         => $total > 0 ? $offset + 1 : null,
+                'last_page'    => $lastPage,
+                'per_page'     => $perPage,
+                'to'           => $total > 0 ? min($offset + $perPage, $total) : null,
+                'total'        => $total,
+            ],
         ]);
     }
 
@@ -144,11 +159,12 @@ class EmployeePresenceReportController extends Controller
         $startDate = $request->query('start_date');
         $endDate   = $request->query('end_date');
 
-        $fileName = 'laporan-kehadiran-karyawan-' . date('Y-m-d') . '.csv';
+        $fileName = 'laporan-kehadiran-karyawan-' . date('Y-m-d') . '.xlsx';
 
         return Excel::download(
             new EmployeePresenceReportExport($search, $periode, $startDate, $endDate),
-            $fileName
+            $fileName,
+            ExcelWriter::XLSX
         );
     }
 }

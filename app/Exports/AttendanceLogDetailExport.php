@@ -5,10 +5,12 @@ namespace App\Exports;
 use App\Models\Employee;
 use App\Models\EmployeeAttendanceDetail;
 use Maatwebsite\Excel\Concerns\FromArray;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithStyles;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class AttendanceLogDetailExport implements FromArray, WithHeadings, WithCustomCsvSettings
+class AttendanceLogDetailExport implements FromArray, WithHeadings, ShouldAutoSize, WithStyles
 {
     protected ?string $startDate;
     protected ?string $endDate;
@@ -33,14 +35,12 @@ class AttendanceLogDetailExport implements FromArray, WithHeadings, WithCustomCs
         $this->search    = $search;
     }
 
-    public function getCsvSettings(): array
+    public function styles(Worksheet $sheet): array
     {
         return [
-            'delimiter'              => ';',
-            'enclosure'              => '"',
-            'line_ending'            => "\r\n",
-            'use_bom'                => true,
-            'include_separator_line' => false,
+            1 => [
+                'font' => ['bold' => true],
+            ],
         ];
     }
 
@@ -115,10 +115,10 @@ class AttendanceLogDetailExport implements FromArray, WithHeadings, WithCustomCs
         $employeesByEmpId = $activeEmployees->keyBy(fn ($e) => trim((string) $e->employee_id));
 
         $activeCodes = $activeEmployees
-        ->flatMap(fn ($e) => [trim((string) $e->nip), trim((string) $e->employee_id)])
-        ->filter()
-        ->unique()
-        ->values();
+            ->flatMap(fn ($e) => [trim((string) $e->nip), trim((string) $e->employee_id)])
+            ->filter()
+            ->unique()
+            ->values();
 
         $rows = collect();
 

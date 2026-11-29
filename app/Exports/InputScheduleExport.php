@@ -7,7 +7,6 @@ use App\Models\Schedule;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -15,7 +14,7 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 
-class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize, WithCustomCsvSettings
+class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize
 {
     protected ?string $period;
     protected ?string $search;
@@ -61,14 +60,6 @@ class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize, With
         }
     }
 
-    public function getCsvSettings(): array
-    {
-        return [
-            'delimiter' => ';',
-            'use_bom'   => true,
-        ];
-    }
-
     protected function findPeriodModel(?string $period): ?Period
     {
         if (!empty($period)) {
@@ -94,10 +85,10 @@ class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize, With
     {
         $dayCount = count($this->dates);
 
-        // Baris 1 Header (identik dengan InputScheduleSampleExport)
+        // Baris 1 Header (Kolom B = ID Karyawan, tanpa NIP)
         $headerRow1 = [
             'Periode',
-            'NIP',
+            'ID Karyawan',
             'Nama Karyawan',
             'Departemen',
             'Sub Departemen',
@@ -129,9 +120,11 @@ class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize, With
         if (!empty($this->search)) {
             $search = $this->search;
             $query->where(function ($q) use ($search) {
-                $q->where('nip', 'like', "%{$search}%")
-                  ->orWhere('employee_name', 'like', "%{$search}%")
-                  ->orWhere('name', 'like', "%{$search}%");
+                $q->where('employee_name', 'like', "%{$search}%")
+                  ->orWhereHas('employee', function ($empQ) use ($search) {
+                      $empQ->where('employee_id', 'like', "%{$search}%")
+                           ->orWhere('full_name', 'like', "%{$search}%");
+                  });
             });
         }
 
@@ -164,7 +157,7 @@ class InputScheduleExport implements FromArray, WithEvents, ShouldAutoSize, With
 
             $row = [
                 $sch->period_code ?? $this->periodCode,
-                $sch->nip ?? $sch->employee?->nip ?? '-',
+                $sch->employee?->employee_id ?? (string) ($sch->employee_id ?? '-'),
                 $sch->employee_name ?? $sch->employee?->full_name ?? '-',
                 $sch->department_name ?? $sch->department?->name ?? '-',
                 $sch->sub_department_name ?? $sch->subDepartment?->name ?? '-',

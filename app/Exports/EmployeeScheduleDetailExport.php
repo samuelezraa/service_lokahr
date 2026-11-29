@@ -10,10 +10,10 @@ use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Concerns\WithCustomxlsxSettings;
 use Illuminate\Support\Enumerable;
 
-class EmployeeScheduleDetailExport implements FromCollection, WithHeadings, WithMapping, ShouldAutoSize, WithCustomCsvSettings
+class EmployeeScheduleDetailExport implements FromCollection, WithHeadings, WithMapping, ShouldAutoSize
 {
     protected Schedule $schedule;
     protected string $periodCode;
@@ -49,7 +49,7 @@ class EmployeeScheduleDetailExport implements FromCollection, WithHeadings, With
         }
     }
 
-    public function getCsvSettings(): array
+    public function getxlsxSettings(): array
     {
         return [
             'delimiter' => ';',

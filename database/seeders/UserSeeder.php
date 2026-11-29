@@ -17,7 +17,7 @@ class UserSeeder extends Seeder
         $targets = [
             [
                 'employee_id'     => '1241',
-                'nip'             => '000004321',
+                'nip'             => '00-0004-31',
                 'full_name'       => 'Nova Hendri',
                 'department_code' => 'DP001',
                 'department_name' => 'IT',
@@ -27,7 +27,7 @@ class UserSeeder extends Seeder
             ],
             [
                 'employee_id'     => '3010',
-                'nip'             => '000018822',
+                'nip'             => '00-0018-22',
                 'full_name'       => 'Lionel Messi',
                 'department_code' => 'DP002',
                 'department_name' => 'HRD',
@@ -37,7 +37,7 @@ class UserSeeder extends Seeder
             ],
             [
                 'employee_id'     => '3412',
-                'nip'             => '224444442',
+                'nip'             => '22-4444-42',
                 'full_name'       => 'Ilham Kurniawan',
                 'department_code' => 'DP003',
                 'department_name' => 'Operasional',

@@ -55,14 +55,14 @@ class ScheduleSchemeController extends Controller
                 : $request->input('name'),
         ]);
 
-        $validated = $request->validate([
-            'code'        => ['required', 'string', 'regex:/^SK\d{3}$/', 'unique:work_schedule_schemes,code'],
+        $validated =$request->validate([
+            'code'        => ['required', 'string', 'max:50', 'unique:work_schedule_schemes,code'],
             'name'        => ['required', 'string', 'max:255', 'unique:work_schedule_schemes,name'],
             'description' => ['nullable', 'string', 'max:255'],
             'is_active'   => ['boolean'],
         ], [
             'code.required' => 'ID Skema wajib diisi.',
-            'code.regex'    => 'Format ID Skema harus SK diikuti 3 digit angka (contoh: SK001).',
+            'code.max'      => 'ID Skema maksimal 50 karakter.',
             'code.unique'   => 'ID Skema sudah digunakan. Gunakan ID lain yang belum terdaftar.',
             'name.required' => 'Nama Skema wajib diisi.',
             'name.unique'   => 'Nama Skema sudah digunakan. Gunakan nama lain yang belum terdaftar.',
@@ -102,12 +102,14 @@ class ScheduleSchemeController extends Controller
         ]);
 
         $validated = $request->validate([
-            'code'        => ['sometimes', 'required', 'string', 'regex:/^SK\d{3}$/', 'unique:work_schedule_schemes,code,' . $scheme->id],
+            'code'        => ['sometimes', 'required', 'string', 'max:50', 'unique:work_schedule_schemes,code,' . $scheme->id],
             'name'        => ['required', 'string', 'max:255', 'unique:work_schedule_schemes,name,' . $scheme->id],
             'description' => ['nullable', 'string', 'max:255'],
             'is_active'   => ['boolean'],
         ], [
-            'code.regex'    => 'Format ID Skema harus SK diikuti 3 digit angka (contoh: SK001).',
+            'code.required' => 'ID Skema wajib diisi.',
+            'code.max'      => 'ID Skema maksimal 50 karakter.',
+            'code.unique'   => 'ID Skema sudah digunakan. Gunakan ID lain yang belum terdaftar.',
             'name.required' => 'Nama Skema wajib diisi.',
             'name.unique'   => 'Nama Skema sudah digunakan. Gunakan nama lain yang belum terdaftar.',
         ]);

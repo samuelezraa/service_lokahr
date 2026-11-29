@@ -2,13 +2,11 @@
 
 namespace App\Imports;
 
-use App\Models\Department;
 use App\Models\Employee;
 use App\Models\Period;
 use App\Models\Schedule;
 use App\Models\ScheduleDailyDetail;
 use App\Models\ScheduleDetail;
-use App\Models\SubDepartment;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\ToArray;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -107,69 +105,50 @@ class InputScheduleImport implements ToArray
         for ($r = 2; $r < count($rows); $r++) {
             $row = $rows[$r];
 
-            $periodCell = trim((string) ($row[0] ?? ''));
-            $nip        = trim((string) ($row[1] ?? ''));
-            $nama       = trim((string) ($row[2] ?? ''));
-            $deptVal    = trim((string) ($row[3] ?? ''));
-            $subDeptVal = trim((string) ($row[4] ?? ''));
-            $workScheme = trim((string) ($row[5] ?? ''));
+            $periodCell   = trim((string) ($row[0] ?? ''));
+            $employeeCode = trim((string) ($row[1] ?? ''));
+            $workScheme   = trim((string) ($row[5] ?? ''));
 
-            if ($nip === '') {
+            if ($employeeCode === '') {
                 continue;
+            }
+
+            $employee = Employee::with(['department', 'subDepartment', 'workScheduleScheme'])
+                ->where('employee_id', $employeeCode)
+                ->first();
+
+            if (!$employee && is_numeric($employeeCode)) {
+                $employee = Employee::with(['department', 'subDepartment', 'workScheduleScheme'])
+                    ->find((int) $employeeCode);
+            }
+
+            if (!$employee) {
+                continue;
+            }
+
+            // Validasi ketat untuk user non-HR: hanya boleh import karyawan dari departemennya sendiri
+            if (!empty($this->allowedDepartmentId)) {
+                $empDeptId = $employee->department_id ? (string) $employee->department_id : null;
+                if ($empDeptId !== (string) $this->allowedDepartmentId) {
+                    throw new \Exception(
+                        "Import ditolak pada baris " . ($r + 1) . ": Karyawan {$employee->full_name} ({$employeeCode}) bukan berasal dari departemen Anda."
+                    );
+                }
             }
 
             $periodCode  = $this->overridePeriod ?: ($periodCell !== '' ? $periodCell : date('Y-m'));
             $mappedDates = $this->mapHeaderDaysToDates($periodCode, $dateColumns);
 
-            $employee = Employee::with(['department', 'subDepartment'])
-                ->where('nip', $nip)
-                ->orWhere('employee_id', $nip)
+            $existingSchedule = Schedule::where('period_code', $periodCode)
+                ->where('employee_id', $employee->id)
                 ->first();
-
-            $departmentId   = $employee?->department_id;
-            $departmentName = $employee?->department?->name;
-            if ($deptVal !== '' && $deptVal !== '-') {
-                $deptObj = is_numeric($deptVal)
-                    ? Department::find($deptVal)
-                    : Department::where('name', $deptVal)->orWhere('code', $deptVal)->first();
-                if ($deptObj) {
-                    $departmentId   = $deptObj->id;
-                    $departmentName = $deptObj->name;
-                } else {
-                    $departmentName = $deptVal;
-                }
-            }
-
-            // Validasi ketat untuk user non-HR: hanya boleh import karyawan dari departemennya sendiri
-            if (!empty($this->allowedDepartmentId)) {
-                $empDeptId = $employee?->department_id ? (string) $employee->department_id : null;
-                $rowDeptId = $departmentId ? (string) $departmentId : null;
-
-                if (!$employee || $empDeptId !== (string) $this->allowedDepartmentId || $rowDeptId !== (string) $this->allowedDepartmentId) {
-                    $displayName = $employee?->full_name ?? ($nama !== '' ? $nama : $nip);
-                    throw new \Exception(
-                        "Import ditolak pada baris " . ($r + 1) . ": Karyawan {$displayName} ({$nip}) bukan berasal dari departemen Anda."
-                    );
-                }
-            }
-
-            $subDepartmentId   = $employee?->sub_department_id;
-            $subDepartmentName = $employee?->subDepartment?->name;
-            if ($subDeptVal !== '' && $subDeptVal !== '-') {
-                $subDeptObj = is_numeric($subDeptVal)
-                    ? SubDepartment::find($subDeptVal)
-                    : SubDepartment::where('name', $subDeptVal)->first();
-                if ($subDeptObj) {
-                    $subDepartmentId   = $subDeptObj->id;
-                    $subDepartmentName = $subDeptObj->name;
-                } else {
-                    $subDepartmentName = $subDeptVal;
-                }
-            }
 
             $resolvedScheme = ($workScheme !== '' && $workScheme !== '-')
                 ? $workScheme
-                : ($employee?->work_scheme ?? $employee?->schedule_scheme ?? 'Skema 5-2');
+                : ($existingSchedule?->work_scheme
+                    ?? $employee->workScheduleScheme?->name
+                    ?? $employee->workScheduleScheme?->code
+                    ?? 'Skema 5-2');
 
             $workDays               = 0;
             $offDays                = 0;
@@ -177,8 +156,8 @@ class InputScheduleImport implements ToArray
             $dailyEntriesByDate     = [];
 
             foreach ($dateColumns as $colIndex => $dayNumber) {
-                $checkIn = $this->parseExcelTime($row[$colIndex] ?? '00:00:00');
-                $isLibur = ($checkIn === '00:00:00');
+                $checkIn  = $this->parseExcelTime($row[$colIndex] ?? '00:00:00');
+                $isLibur  = ($checkIn === '00:00:00');
                 $checkOut = $isLibur ? '00:00:00' : Carbon::parse($checkIn)->addHours(9)->format('H:i:s');
 
                 if ($isLibur) {
@@ -209,22 +188,21 @@ class InputScheduleImport implements ToArray
             }
 
             $totalDays = count($dateColumns) > 0 ? count($dateColumns) : 30;
-            $targetNip = $employee?->nip ?? $nip;
 
             $schedule = Schedule::updateOrCreate(
                 [
                     'period_code' => $periodCode,
-                    'nip'         => $targetNip,
+                    'employee_id' => $employee->id,
                 ],
                 [
-                    'employee_id'         => $employee?->id,
-                    'employee_name'       => ($nama !== '' && $nama !== '-') ? $nama : ($employee?->full_name ?? '-'),
-                    'department_id'       => $departmentId,
-                    'department_name'     => $departmentName,
-                    'sub_department_id'   => $subDepartmentId,
-                    'sub_department_name' => $subDepartmentName,
+                    'nip'                 => $employee->nip,
+                    'employee_name'       => $employee->full_name,
+                    'department_id'       => $employee->department_id,
+                    'department_name'     => $employee->department?->name,
+                    'sub_department_id'   => $employee->sub_department_id,
+                    'sub_department_name' => $employee->subDepartment?->name,
                     'work_scheme'         => $resolvedScheme,
-                    'is_active'           => true,
+                    'is_active'           => (bool) $employee->is_active,
                     'total_days'          => $totalDays,
                     'work_days'           => $workDays,
                     'off_days'            => $offDays,

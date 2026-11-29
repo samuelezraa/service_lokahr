@@ -11,31 +11,31 @@ class GradeSeeder extends Seeder
     {
         $grades = [
             [
-                'code'      => 'GR001',
+                'code'      => 'LV001',
                 'name'      => 'Staff / Junior',
                 'level'     => 1,
                 'is_active' => true,
             ],
             [
-                'code'      => 'GR002',
+                'code'      => 'LV002',
                 'name'      => 'Senior Staff',
                 'level'     => 2,
                 'is_active' => true,
             ],
             [
-                'code'      => 'GR003',
+                'code'      => 'LV003',
                 'name'      => 'Supervisor',
                 'level'     => 3,
                 'is_active' => true,
             ],
             [
-                'code'      => 'GR004',
+                'code'      => 'LV004',
                 'name'      => 'Manager',
                 'level'     => 4,
                 'is_active' => true,
             ],
             [
-                'code'      => 'GR005',
+                'code'      => 'LV005',
                 'name'      => 'General Manager',
                 'level'     => 5,
                 'is_active' => false,

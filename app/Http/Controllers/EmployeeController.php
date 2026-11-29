@@ -85,7 +85,7 @@ class EmployeeController extends Controller
 
         $validated = $request->validate([
             'employee_id'             => 'required|string|digits:4|unique:employees,employee_id',
-            'nip'                     => 'required|string|digits:9|unique:employees,nip',
+            'nip' => ['required', 'string', 'max:12', 'regex:/^\d{2}-\d{4}-\d{2,4}$/', 'unique:employees,nip'], // tambahkan ,$employee->id di update()
             'full_name'               => 'required|string|max:255',
             'email'                   => ['nullable', 'string', 'max:255', 'email:rfc', 'regex:/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/', 'unique:employees,email'],
             'phone'                   => ['required', 'string', 'max:14', 'regex:/^(08|8|62)\d+$/'],
@@ -98,11 +98,13 @@ class EmployeeController extends Controller
             'birth_date'              => 'required|date',
             'is_active'               => 'boolean',
         ], [
-            'employee_id.required' => 'ID Karyawan wajib diisi.',
+            'employee_id.required'       => 'ID Karyawan wajib diisi.',
+            'employee_id.digits_between' => 'ID Karyawan maksimal 6 digit angka.',
+            'employee_id.unique'         => 'ID Karyawan sudah digunakan.',
             'employee_id.digits'   => 'ID Karyawan harus terdiri dari 4 digit angka.',
-            'employee_id.unique'   => 'ID Karyawan sudah digunakan.',
             'nip.required'         => 'NIP wajib diisi.',
-            'nip.digits'           => 'NIP harus terdiri dari 9 digit angka.',
+            'nip.max'   => 'NIP maksimal 12 karakter.',
+            'nip.regex' => 'Format NIP harus XX-XXXX-XX (maksimal 12 karakter).',
             'nip.unique'           => 'NIP sudah digunakan.',
             'email.email'          => 'Format email tidak valid.',
             'email.regex'          => 'Format email harus menggunakan domain yang valid (contoh: nama@domain.com).',
@@ -179,8 +181,8 @@ class EmployeeController extends Controller
         }
 
         $validated = $request->validate([
-            'employee_id'             => 'required|string|digits:4|unique:employees,employee_id,' . $employee->id,
-            'nip'                     => 'required|string|digits:9|unique:employees,nip,' . $employee->id,
+            'employee_id' => 'required|string|digits_between:1,6|unique:employees,employee_id,' . $employee->id,
+            'nip' => ['required', 'string', 'max:12', 'regex:/^\d{2}-\d{4}-\d{2,4}$/', 'unique:employees,nip'], // tambahkan ,$employee->id di update()
             'full_name'               => 'required|string|max:255',
             'email'                   => ['nullable', 'string', 'max:255', 'email:rfc', 'regex:/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/', 'unique:employees,email,' . $employee->id],
             'phone'                   => ['required', 'string', 'max:14', 'regex:/^(08|8|62)\d+$/'],
@@ -196,9 +198,10 @@ class EmployeeController extends Controller
             'employee_id.required' => 'ID Karyawan wajib diisi.',
             'employee_id.digits'   => 'ID Karyawan harus terdiri dari 4 digit angka.',
             'employee_id.unique'   => 'ID Karyawan sudah digunakan.',
-            'nip.required'         => 'NIP wajib diisi.',
-            'nip.digits'           => 'NIP harus terdiri dari 9 digit angka.',
-            'nip.unique'           => 'NIP sudah digunakan.',
+            'nip.required' => 'NIP wajib diisi.',
+            'nip.max'      => 'NIP maksimal 12 karakter.',
+            'nip.regex'    => 'Format NIP harus XX-XXXX-XX (contoh: 01-2345-67).',
+            'nip.unique'   => 'NIP sudah digunakan.',
             'email.email'          => 'Format email tidak valid.',
             'email.regex'          => 'Format email harus menggunakan domain yang valid (contoh: nama@domain.com).',
             'email.max'            => 'Email maksimal 255 karakter.',
@@ -261,7 +264,7 @@ class EmployeeController extends Controller
         ]);
     }
 
-    public function export(Request $request)
+   public function export(Request $request)
     {
         $idsParam = $request->input('ids');
         $selectedIds = !empty($idsParam) ? explode(',', $idsParam) : [];
@@ -277,8 +280,15 @@ class EmployeeController extends Controller
 
         return Excel::download(
             new EmployeeExport($selectedIds, $filters),
-            'data-karyawan-' . date('Y-m-d') . '.csv',
-            \Maatwebsite\Excel\Excel::CSV
+            'data-karyawan-' . date('Y-m-d') . '.xlsx'
+        );
+    }
+
+    public function downloadSample()
+    {
+        return Excel::download(
+            new EmployeeSampleExport,
+            'template-import-karyawan.xlsx'
         );
     }
 
@@ -293,7 +303,7 @@ class EmployeeController extends Controller
             ],
         ], [
             'file.required' => 'File import wajib dipilih.',
-            'file.mimes'    => 'Format file harus berupa xlsx, xls, atau csv.',
+            'file.mimes'    => 'Format file harus berupa xlsx, xls, atau xlsx.',
             'file.max'      => 'Ukuran file maksimal 5MB.',
         ]);
 
@@ -354,12 +364,5 @@ class EmployeeController extends Controller
         ]);
     }
 
-    public function downloadSample()
-    {
-        return Excel::download(
-            new EmployeeSampleExport,
-            'template-import-karyawan.csv',
-            \Maatwebsite\Excel\Excel::CSV
-        );
-    }
+    
 }

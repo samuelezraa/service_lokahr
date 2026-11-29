@@ -29,7 +29,7 @@ class GradeController extends Controller
         $perPage = $request->input('per_page', 25);
         
         // Urutkan berdasarkan level tertinggi ke terendah, lalu paginate
-        $grades = $query->orderBy('level', 'desc')->paginate($perPage);
+       $grades = $query->orderBy('level', 'asc')->paginate($perPage);
 
         return response()->json([
             'success' => true,
@@ -54,12 +54,12 @@ class GradeController extends Controller
         ]);
 
         $validated = $request->validate([
-            'code'      => ['required', 'string', 'regex:/^GR\d{1,4}$/', 'unique:grades,code'],
+            'code'      => ['required', 'string', 'regex:/^LV\d{1,4}$/', 'unique:grades,code'],
             'name'      => 'required|string|max:255',
             'level'     => 'required|integer|min:1',
             'is_active' => 'boolean',
         ], [
-            'code.regex'  => 'Format ID Grade harus diawali GR dan diikuti 1 sampai 4 digit angka (contoh: GR01).',
+            'code.regex'  => 'Format ID Grade harus diawali LV dan diikuti 1 sampai 4 digit angka (contoh: LV01).',
             'code.unique' => 'ID Grade sudah digunakan, silakan gunakan ID lain.',
         ]);
 
@@ -85,11 +85,14 @@ class GradeController extends Controller
     {
         $grade = Grade::where('id', $id)->orWhere('code', $id)->firstOrFail();
 
-        $validated = $request->validate([
-            'code'      => 'required|string|unique:grades,code,' . $grade->id,
+      $validated = $request->validate([
+            'code'      => ['required', 'string', 'regex:/^LV\d{1,4}$/', 'unique:grades,code,' . $grade->id],
             'name'      => 'required|string|max:255',
             'level'     => 'required|integer|min:1',
             'is_active' => 'boolean',
+        ], [
+            'code.regex'  => 'Format ID Grade harus diawali LV dan diikuti 1 sampai 4 digit angka (contoh: LV01).',
+            'code.unique' => 'ID Grade sudah digunakan, silakan gunakan ID lain.',
         ]);
 
         $grade->update($validated);

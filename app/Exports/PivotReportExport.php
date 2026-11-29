@@ -9,10 +9,13 @@ use App\Models\EmployeeAttendanceDetail;
 use App\Models\Period;
 use Carbon\Carbon;
 use Maatwebsite\Excel\Concerns\FromArray;
-use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
+use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithStrictNullComparison;
+use Maatwebsite\Excel\Concerns\WithStyles;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class PivotReportExport implements FromArray, WithHeadings, WithCustomCsvSettings
+class PivotReportExport implements FromArray, WithHeadings, ShouldAutoSize, WithStyles, WithStrictNullComparison
 {
     protected ?string $search;
     protected ?string $periode;
@@ -46,14 +49,10 @@ class PivotReportExport implements FromArray, WithHeadings, WithCustomCsvSetting
         $this->skema     = $skema;
     }
 
-    public function getCsvSettings(): array
+    public function styles(Worksheet $sheet): array
     {
         return [
-            'delimiter'              => ';',
-            'enclosure'              => '"',
-            'line_ending'            => "\r\n",
-            'use_bom'                => true,
-            'include_separator_line' => false,
+            1 => ['font' => ['bold' => true]],
         ];
     }
 
@@ -170,8 +169,14 @@ class PivotReportExport implements FromArray, WithHeadings, WithCustomCsvSetting
         $data = [];
 
         foreach ($employees as $emp) {
-            $masuk = 0; $libur = 0; $ph = 0; $izin = 0;
-            $alfa = 0; $sakit = 0; $cuti = 0; $terlambat = 0;
+            $masuk = 0;
+            $libur = 0;
+            $ph = 0;
+            $izin = 0;
+            $alfa = 0;
+            $sakit = 0;
+            $cuti = 0;
+            $terlambat = 0;
 
             $empCodes = collect([$emp->nip, $emp->employee_id])
                 ->map(fn ($v) => trim((string) $v))
@@ -200,14 +205,14 @@ class PivotReportExport implements FromArray, WithHeadings, WithCustomCsvSetting
             }
 
             if ($attRecord) {
-                $masuk     = (int) $attRecord->total_work_days;
-                $libur     = (int) $attRecord->total_off_days;
-                $ph        = (int) $attRecord->total_ph_days;
-                $izin      = (int) $attRecord->total_permit_days;
-                $alfa      = (int) $attRecord->total_alpha_days;
-                $sakit     = (int) $attRecord->total_sick_days;
-                $cuti      = (int) $attRecord->total_leave_days;
-                $terlambat = (int) $attRecord->total_late_days;
+                $masuk     = (int) ($attRecord->total_work_days ?? 0);
+                $libur     = (int) ($attRecord->total_off_days ?? 0);
+                $ph        = (int) ($attRecord->total_ph_days ?? 0);
+                $izin      = (int) ($attRecord->total_permit_days ?? 0);
+                $alfa      = (int) ($attRecord->total_alpha_days ?? 0);
+                $sakit     = (int) ($attRecord->total_sick_days ?? 0);
+                $cuti      = (int) ($attRecord->total_leave_days ?? 0);
+                $terlambat = (int) ($attRecord->total_late_days ?? 0);
             } elseif ($effectiveStart && $effectiveEnd && $empCodes->isNotEmpty()) {
                 $details = EmployeeAttendanceDetail::whereHas('employeeAttendance', function ($q) use ($empCodes) {
                     $q->whereIn('nip', $empCodes)
@@ -222,33 +227,33 @@ class PivotReportExport implements FromArray, WithHeadings, WithCustomCsvSetting
                         ->get();
                 }
 
-                $masuk     = $details->whereIn('attendance_status', ['Berangkat', 'Masuk', 'Hadir'])->count();
-                $libur     = $details->where('attendance_status', 'Libur')->count();
-                $ph        = $details->whereIn('attendance_status', ['PH', 'Public Holiday'])->count();
-                $izin      = $details->where('attendance_status', 'Izin')->count();
-                $alfa      = $details->whereIn('attendance_status', ['Alfa', 'Alpha'])->count();
-                $sakit     = $details->where('attendance_status', 'Sakit')->count();
-                $cuti      = $details->where('attendance_status', 'Cuti')->count();
-                $terlambat = $details->where('status', 'Terlambat')->count();
+                $masuk     = (int) $details->whereIn('attendance_status', ['Berangkat', 'Masuk', 'Hadir'])->count();
+                $libur     = (int) $details->where('attendance_status', 'Libur')->count();
+                $ph        = (int) $details->whereIn('attendance_status', ['PH', 'Public Holiday'])->count();
+                $izin      = (int) $details->where('attendance_status', 'Izin')->count();
+                $alfa      = (int) $details->whereIn('attendance_status', ['Alfa', 'Alpha'])->count();
+                $sakit     = (int) $details->where('attendance_status', 'Sakit')->count();
+                $cuti      = (int) $details->where('attendance_status', 'Cuti')->count();
+                $terlambat = (int) $details->where('status', 'Terlambat')->count();
             }
 
             $data[] = [
-                $emp->employee_id ?? '-',
-                $emp->nip ?? '-',
-                $emp->full_name ?? '-',
-                $emp->department?->name ?? '-',
-                $emp->subDepartment?->name ?? '-',
-                $emp->position?->title ?? $emp->position?->name ?? '-',
-                $emp->grade?->name ?? '-',
+                $emp->employee_id ?? 0,
+                $emp->nip ?? 0,
+                $emp->full_name ?? 0,
+                $emp->department?->name ?? 0,
+                $emp->subDepartment?->name ?? 0,
+                $emp->position?->title ?? $emp->position?->name ?? 0,
+                $emp->grade?->name ?? 0,
                 $emp->workScheduleScheme?->name ?? $emp->workScheduleScheme?->code ?? '5-2',
-                $masuk,
-                $libur,
-                $ph,
-                $izin,
-                $alfa,
-                $sakit,
-                $cuti,
-                $terlambat,
+                (int) $masuk,
+                (int) $libur,
+                (int) $ph,
+                (int) $izin,
+                (int) $alfa,
+                (int) $sakit,
+                (int) $cuti,
+                (int) $terlambat,
             ];
         }
 

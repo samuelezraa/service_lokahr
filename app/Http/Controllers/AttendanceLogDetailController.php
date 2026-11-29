@@ -166,12 +166,12 @@ class AttendanceLogDetailController extends Controller
         $grade     = $request->query('grade');
         $search    = $request->query('search');
 
-        $fileName = 'laporan-absensi-' . date('Y-m-d') . '.csv';
+        $fileName = 'laporan-absensi-' . date('Y-m-d') . '.xlsx';
 
         return Excel::download(
             new AttendanceLogDetailExport($startDate, $endDate, $dept, $subDept, $grade, $search),
             $fileName,
-            ExcelWriter::CSV
+            ExcelWriter::XLSX
         );
     }
 }

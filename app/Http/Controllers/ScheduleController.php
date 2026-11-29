@@ -7,7 +7,9 @@ use App\Models\ScheduleDetail;
 use App\Models\Department;
 use App\Models\SubDepartment;
 use App\Models\Employee;
+use App\Models\Period;
 use Illuminate\Http\Request;
+use Carbon\Carbon;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\ScheduleExport;
 use App\Imports\ScheduleImport;
@@ -180,29 +182,68 @@ class ScheduleController extends Controller
         // 2. Update data jadwal induk
         $schedule->update($validated);
 
-        // 3. Simpan / Update rincian jam kerja 7 hari di tabel schedule_details
+        // 3. Kumpulkan perubahan rincian jam kerja 7 hari
         $days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+        $weeklyUpdates = [];
 
         foreach ($days as $day) {
             if ($request->has($day) && is_array($request->$day)) {
                 $dayData = $request->$day;
 
-                $status = $dayData['status'] ?? 'Berangkat';
-                $checkIn = $dayData['check_in_time'] ?? '00:00:00';
+                $status   = $dayData['status'] ?? 'Berangkat';
+                $checkIn  = $dayData['check_in_time'] ?? '00:00:00';
                 $checkOut = $dayData['check_out_time'] ?? '00:00:00';
                 $isDayOff = ($status === 'Libur');
 
+                $weeklyUpdates[$day] = [
+                    'check_in_time'  => $checkIn,
+                    'check_out_time' => $checkOut,
+                    'is_active'      => !$isDayOff,
+                ];
+            }
+        }
+
+        // Terapkan ke schedule target dan schedule lain milik karyawan yang sama
+        $targetSchedules = collect([$schedule]);
+        if (!empty($schedule->employee_id)) {
+            $relatedSchedules = Schedule::where('employee_id', $schedule->employee_id)
+                ->where('id', '!=', $schedule->id)
+                ->get();
+            $targetSchedules = $targetSchedules->merge($relatedSchedules);
+        }
+
+        foreach ($targetSchedules as $targetSch) {
+            foreach ($weeklyUpdates as $day => $detailPayload) {
                 ScheduleDetail::updateOrCreate(
                     [
-                        'schedule_id' => $schedule->id,
+                        'schedule_id' => $targetSch->id,
                         'day_of_week' => $day,
                     ],
-                    [
-                        'check_in_time'  => $checkIn,
-                        'check_out_time' => $checkOut,
-                        'is_active'      => !$isDayOff,
-                    ]
+                    $detailPayload
                 );
+            }
+        }
+
+        // 4. Sinkronkan ulang hanya periode aktif / mendatang (bukan periode lama atau yang sudah ditutup)
+        if (!empty($schedule->employee_id) && count($weeklyUpdates) > 0) {
+            $periodCodes = Schedule::where('employee_id', $schedule->employee_id)
+                ->whereNotNull('period_code')
+                ->where('period_code', '!=', '')
+                ->pluck('period_code')
+                ->unique();
+
+            $activePeriodCodes = Period::whereIn('code', $periodCodes)
+                ->where(function ($q) {
+                    $q->where('is_closed', false)->orWhereNull('is_closed');
+                })
+                ->whereDate('end_date', '>=', Carbon::today())
+                ->pluck('code');
+
+            $inputScheduleController = app(InputScheduleController::class);
+            $attendanceController    = app(EmployeeAttendanceController::class);
+            foreach ($activePeriodCodes as $pCode) {
+                $inputScheduleController->syncEmployeesForPeriod((string) $pCode, true);
+                $attendanceController->syncAttendancesForPeriod((string) $pCode, true);
             }
         }
 
@@ -244,17 +285,37 @@ class ScheduleController extends Controller
 
         return Excel::download(
             new ScheduleExport($idsArray, $filters),
-            'Jam_Kerja_Skema_5-2_' . date('Y-m-d') . '.csv',
-            \Maatwebsite\Excel\Excel::CSV
+            'Jam_Kerja_Skema_5-2_' . date('Y-m-d') . '.xlsx'
         );
     }
 
-    public function downloadSample()
+    public function import(Request $request)
     {
-        return Excel::download(
-            new ScheduleSampleExport(),
-            'Sample_Import_Jam_Kerja_Skema_5-2.csv',
-            \Maatwebsite\Excel\Excel::CSV
-        );
+        $request->validate([
+            'file' => [
+                'required',
+                'file',
+                'max:5120',
+                'mimes:xlsx,xls,csv,txt',
+            ],
+        ], [
+            'file.required' => 'File import wajib dipilih.',
+            'file.mimes'    => 'Format file harus berupa xlsx, xls, atau csv.',
+            'file.max'      => 'Ukuran file maksimal 5MB.',
+        ]);
+
+        try {
+            Excel::import(new ScheduleImport(), $request->file('file'));
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Data jam kerja berhasil diimpor.',
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 }

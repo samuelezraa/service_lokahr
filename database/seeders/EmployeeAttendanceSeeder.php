@@ -17,31 +17,28 @@ class EmployeeAttendanceSeeder extends Seeder
         if ($periods->isEmpty()) {
             $periods = collect([
                 (object) [
-                    'code'       => '2026-09',
-                    'name'       => 'September 2026',
-                    'start_date' => '2026-09-01',
-                    'end_date'   => '2026-09-30',
-                ],
-                (object) [
-                    'code'       => '2026-10',
-                    'name'       => 'Oktober 2026',
-                    'start_date' => '2026-10-01',
-                    'end_date'   => '2026-10-31',
+                    'code'       => '220003',
+                    'name'       => 'Desember 2026',
+                    'start_date' => '2026-12-01',
+                    'end_date'   => '2026-12-31',
                 ],
             ]);
         }
 
         $dayNames  = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-        $employees = Employee::with(['department', 'subDepartment', 'position', 'grade'])->get();
+        $employees = Employee::with(['department', 'subDepartment', 'position', 'grade', 'workScheduleScheme'])
+            ->where('is_active', true)
+            ->get();
 
         foreach ($periods as $period) {
-            $periodCode = $period->code;
-            $startDate  = Carbon::parse($period->start_date);
-            $endDate    = Carbon::parse($period->end_date);
+            $periodCode = (string) $period->code;
+            $startDate  = Carbon::parse($period->start_date)->startOfDay();
+            $endDate    = Carbon::parse($period->end_date)->startOfDay();
 
             foreach ($employees as $employee) {
-                $nip = trim((string) ($employee->nip ?? $employee->employee_id ?? ''));
-                if ($nip === '') {
+                $nip = trim((string) ($employee->nip ?? ''));
+                $empCode = trim((string) ($employee->employee_id ?? $employee->id));
+                if ($nip === '' && $empCode === '') {
                     continue;
                 }
 
@@ -72,9 +69,9 @@ class EmployeeAttendanceSeeder extends Seeder
                     } else {
                         $totalWorkDays++;
                         $attendanceStatus  = 'Berangkat';
-                        $scheduledCheckIn  = '09:00:00';
+                        $scheduledCheckIn  = '08:00:00';
                         $scheduledCheckOut = '17:00:00';
-                        $actualCheckIn     = '08:55:00';
+                        $actualCheckIn     = '07:55:00';
                         $actualCheckOut    = '17:05:00';
                         $status            = 'Tepat Waktu';
                         $notes             = '-';
@@ -91,7 +88,7 @@ class EmployeeAttendanceSeeder extends Seeder
                         'actual_check_out'    => $actualCheckOut,
                         'status'              => $status,
                         'notes'               => $notes,
-                        'ref'                 => $dateStr,
+                        'ref'                 => $periodCode,
                     ];
 
                     $cursor->addDay();
@@ -101,16 +98,16 @@ class EmployeeAttendanceSeeder extends Seeder
                 $attendance = EmployeeAttendance::updateOrCreate(
                     [
                         'period_code' => $periodCode,
-                        'nip'         => $nip,
+                        'employee_id' => $empCode,
                     ],
                     [
-                        'employee_id'         => $employee->employee_id ?? null,
-                        'employee_name'       => $employee->full_name ?? $employee->name ?? 'Karyawan',
+                        'nip'                 => $nip !== '' ? $nip : '-',
+                        'employee_name'       => $employee->full_name ?? 'Karyawan',
                         'department_name'     => $employee->department?->name ?? '-',
                         'sub_department_name' => $employee->subDepartment?->name ?? '-',
                         'pos_name'            => $employee->position?->title ?? $employee->position?->name ?? '-',
                         'grade_name'          => $employee->grade?->name ?? '-',
-                        'work_scheme'         => $employee->work_scheme ?? '5-2',
+                        'work_scheme'         => $employee->workScheduleScheme?->name ?? 'Skema 5-2',
                         'total_off_days'      => $totalOffDays,
                         'total_ph_days'       => 0,
                         'total_permit_days'   => 0,

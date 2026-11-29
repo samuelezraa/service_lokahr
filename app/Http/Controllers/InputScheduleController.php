@@ -10,7 +10,6 @@ use App\Models\Period;
 use Illuminate\Http\Request;
 use Carbon\Carbon;
 use App\Exports\InputScheduleExport;
-use App\Exports\InputScheduleSampleExport;
 use App\Exports\MyScheduleExport;
 use App\Imports\InputScheduleImport;
 use App\Exports\EmployeeScheduleDetailExport;
@@ -19,48 +18,107 @@ use Maatwebsite\Excel\Facades\Excel;
 class InputScheduleController extends Controller
 {
     /**
-     * Sinkronisasi karyawan ke baris Schedule untuk periode tertentu
+     * Sinkronisasi karyawan & generate jadwal harian Skema 5-2 ke ScheduleDailyDetail untuk periode tertentu.
+     *
+     * - Periode lama (sudah lewat / is_closed) tidak akan ditimpa jika datanya sudah ada.
+     * - Jika $forceOverwrite = false, data harian yang sudah ada tidak ditimpa (editan manual tetap aman).
+     * - Jika $forceOverwrite = true, jadwal harian pada periode aktif/mendatang diselaraskan dengan master terbaru.
      */
-    private function syncEmployeesForPeriod(string $periodCode): void
+    public function syncEmployeesForPeriod(string $periodCode, bool $forceOverwrite = false): void
     {
-        $periodModel = Period::where('code', $periodCode)->first();
+        $periodModel = Period::where('code', $periodCode)
+            ->orWhere('id', $periodCode)
+            ->first();
+
         if (!$periodModel || !$periodModel->start_date || !$periodModel->end_date) {
             return;
         }
 
+        $resolvedPeriodCode = (string) ($periodModel->code ?: $periodCode);
         $startDate = Carbon::parse($periodModel->start_date)->startOfDay();
         $endDate   = Carbon::parse($periodModel->end_date)->startOfDay();
+        $totalDays = $startDate->diffInDays($endDate) + 1;
 
-        $totalDays  = $startDate->diffInDays($endDate) + 1;
-        $workDays   = 0;
-        $offDays    = 0;
+        // Cek apakah periode sudah ditutup atau sudah lampau
+        $isHistoricalPeriod = (bool) ($periodModel->is_closed ?? false)
+            || $endDate->lt(Carbon::today());
 
-        $cursor = $startDate->copy();
-        while ($cursor->lte($endDate)) {
-            $dow = (int) $cursor->format('w'); // 0 = Minggu, 6 = Sabtu
-            if ($dow === 0 || $dow === 6) {
-                $offDays++;
-            } else {
-                $workDays++;
-            }
-            $cursor->addDay();
-        }
-
-        $employees = Employee::with(['department', 'subDepartment', 'workScheduleScheme'])->get();
+        $employees = Employee::with(['department', 'subDepartment', 'workScheduleScheme'])
+            ->get();
 
         foreach ($employees as $emp) {
+            $existing = Schedule::with('dailyDetails')
+                ->where('employee_id', $emp->id)
+                ->where('period_code', $resolvedPeriodCode)
+                ->first();
+
+            // Jika periode lama/tertutup dan jadwal karyawan sudah ada, biarkan utuh
+            if ($isHistoricalPeriod && $existing && $existing->dailyDetails->count() > 0) {
+                continue;
+            }
+
             $schemeName = $emp->workScheduleScheme?->name ?? $emp->workScheduleScheme?->code ?? 'Skema 5-2';
             $deptName   = $emp->department?->name;
             $subName    = $emp->subDepartment?->name;
 
-            $existing = Schedule::where('employee_id', $emp->id)
-                ->where('period_code', $periodCode)
-                ->first();
+            $hasExistingDaily = $existing && $existing->dailyDetails->count() > 0;
+
+            // Ambil detail per hari terbaru milik karyawan (lintas baris schedule karyawan tersebut)
+            $latestDetails = ScheduleDetail::whereHas('schedule', function ($q) use ($emp) {
+                $q->where('employee_id', $emp->id);
+            })
+                ->orderByDesc('updated_at')
+                ->orderByDesc('id')
+                ->get();
+
+            $weeklyMap = collect();
+            foreach ($latestDetails as $det) {
+                $dayKey = strtolower(trim((string) $det->day_of_week));
+                if ($dayKey !== '' && !$weeklyMap->has($dayKey)) {
+                    $weeklyMap->put($dayKey, $det);
+                }
+            }
+
+            $dailyRows = [];
+            $cursor = $startDate->copy();
+            while ($cursor->lte($endDate)) {
+                $dateStr          = $cursor->format('Y-m-d');
+                $dow              = (int) $cursor->format('w'); // 0 = Minggu, 6 = Sabtu
+                $dayOfWeekEnglish = strtolower($cursor->format('l'));
+                $weekly           = $weeklyMap->get($dayOfWeekEnglish);
+
+                if ($weekly) {
+                    $rawIn      = $weekly->check_in_time ?: '00:00:00';
+                    $rawOut     = $weekly->check_out_time ?: '00:00:00';
+                    $isInactive = ($weekly->is_active === false) || ((int) $weekly->is_active === 0);
+                    $isLibur    = $isInactive || ($rawIn === '00:00:00' && $rawOut === '00:00:00');
+
+                    $status   = $isLibur ? 'Libur' : 'Berangkat';
+                    $schedIn  = $isLibur ? '00:00:00' : $rawIn;
+                    $schedOut = $isLibur ? '00:00:00' : $rawOut;
+                } else {
+                    $isWeekend = ($dow === 0 || $dow === 6);
+                    $status    = $isWeekend ? 'Libur' : 'Berangkat';
+                    $schedIn   = $isWeekend ? '00:00:00' : '08:00:00';
+                    $schedOut  = $isWeekend ? '00:00:00' : '17:00:00';
+                }
+
+                $dailyRows[] = [
+                    'date'                => $dateStr,
+                    'day_of_week'         => $dayOfWeekEnglish,
+                    'attendance_status'   => $status,
+                    'scheduled_check_in'  => $schedIn,
+                    'scheduled_check_out' => $schedOut,
+                    'notes'               => $weekly?->annual_event_name ?: null,
+                ];
+
+                $cursor->addDay();
+            }
 
             if (!$existing) {
-                Schedule::create([
+                $existing = Schedule::create([
                     'period_id'               => $periodModel->id,
-                    'period_code'             => $periodCode,
+                    'period_code'             => $resolvedPeriodCode,
                     'employee_id'             => $emp->id,
                     'nip'                     => $emp->nip,
                     'employee_name'           => $emp->full_name,
@@ -71,34 +129,78 @@ class InputScheduleController extends Controller
                     'work_schedule_scheme_id' => $emp->work_schedule_scheme_id,
                     'work_scheme'             => $schemeName,
                     'total_days'              => $totalDays,
-                    'work_days'               => $workDays,
-                    'off_days'                => $offDays,
+                    'work_days'               => 0,
+                    'off_days'                => 0,
                     'ph_days'                 => 0,
                     'permit_days'             => 0,
                     'alpha_days'              => 0,
                     'sick_days'               => 0,
                     'leave_days'              => 0,
                     'late_days'               => 0,
-                    'ref'                     => $periodCode,
-                    'is_active'               => (bool) $emp->is_active,
-                ]);
-            } else {
-                $existing->update([
-                    'period_id'               => $periodModel->id,
-                    'nip'                     => $emp->nip,
-                    'employee_name'           => $emp->full_name,
-                    'department_id'           => $emp->department_id,
-                    'department_name'         => $deptName,
-                    'sub_department_id'       => $emp->sub_department_id,
-                    'sub_department_name'     => $subName,
-                    'work_schedule_scheme_id' => $emp->work_schedule_scheme_id,
-                    'work_scheme'             => $schemeName,
-                    'total_days'              => $existing->total_days ?: $totalDays,
-                    'work_days'               => ($existing->work_days || $existing->off_days) ? $existing->work_days : $workDays,
-                    'off_days'                => ($existing->work_days || $existing->off_days) ? $existing->off_days : $offDays,
+                    'ref'                     => $resolvedPeriodCode,
                     'is_active'               => (bool) $emp->is_active,
                 ]);
             }
+
+            // Jika sudah ada dailyDetails dan tidak forceOverwrite, pakai firstOrCreate agar editan manual tidak tertimpa
+            foreach ($dailyRows as $dailyRow) {
+                if ($hasExistingDaily && !$forceOverwrite) {
+                    ScheduleDailyDetail::firstOrCreate(
+                        [
+                            'schedule_id' => $existing->id,
+                            'date'        => $dailyRow['date'],
+                        ],
+                        [
+                            'day_of_week'         => $dailyRow['day_of_week'],
+                            'attendance_status'   => $dailyRow['attendance_status'],
+                            'scheduled_check_in'  => $dailyRow['scheduled_check_in'],
+                            'scheduled_check_out' => $dailyRow['scheduled_check_out'],
+                            'notes'               => $dailyRow['notes'],
+                        ]
+                    );
+                } else {
+                    ScheduleDailyDetail::updateOrCreate(
+                        [
+                            'schedule_id' => $existing->id,
+                            'date'        => $dailyRow['date'],
+                        ],
+                        [
+                            'day_of_week'         => $dailyRow['day_of_week'],
+                            'attendance_status'   => $dailyRow['attendance_status'],
+                            'scheduled_check_in'  => $dailyRow['scheduled_check_in'],
+                            'scheduled_check_out' => $dailyRow['scheduled_check_out'],
+                            'notes'               => $dailyRow['notes'],
+                        ]
+                    );
+                }
+            }
+
+            // Hitung ulang rekap berdasarkan ScheduleDailyDetail aktual yang tersimpan
+            $actualDaily = ScheduleDailyDetail::where('schedule_id', $existing->id)->get();
+            $offDays     = $actualDaily->where('attendance_status', 'Libur')->count();
+            $phDays      = $actualDaily->where('attendance_status', 'PH')->count();
+            $permitDays  = $actualDaily->where('attendance_status', 'Izin')->count();
+            $leaveDays   = $actualDaily->where('attendance_status', 'Cuti')->count();
+            $workDays    = $actualDaily->whereNotIn('attendance_status', ['Libur', 'PH', 'Izin', 'Cuti'])->count();
+
+            $existing->update([
+                'period_id'               => $periodModel->id,
+                'nip'                     => $emp->nip,
+                'employee_name'           => $emp->full_name,
+                'department_id'           => $emp->department_id,
+                'department_name'         => $deptName,
+                'sub_department_id'       => $emp->sub_department_id,
+                'sub_department_name'     => $subName,
+                'work_schedule_scheme_id' => $emp->work_schedule_scheme_id,
+                'work_scheme'             => $schemeName,
+                'total_days'              => $totalDays,
+                'work_days'               => $workDays,
+                'off_days'                => $offDays,
+                'ph_days'                 => $phDays,
+                'permit_days'             => $permitDays,
+                'leave_days'              => $leaveDays,
+                'is_active'               => (bool) $emp->is_active,
+            ]);
         }
     }
 
@@ -110,7 +212,7 @@ class InputScheduleController extends Controller
         $period = $request->query('period');
 
         if (!empty($period)) {
-            $this->syncEmployeesForPeriod((string) $period);
+            $this->syncEmployeesForPeriod((string) $period, false);
         }
 
         $query = Schedule::with(['employee.department', 'employee.subDepartment', 'employee.workScheduleScheme', 'department', 'subDepartment'])
@@ -211,7 +313,11 @@ class InputScheduleController extends Controller
      */
     public function getWeeklyHours()
     {
-        $schedule = Schedule::with('scheduleDetails')->first();
+        $schedule = Schedule::with('scheduleDetails')
+            ->whereHas('scheduleDetails')
+            ->orderByRaw('CASE WHEN period_code IS NULL THEN 0 ELSE 1 END')
+            ->orderByDesc('id')
+            ->first();
 
         $defaultHours = [
             'monday'    => '09:00:00',
@@ -225,8 +331,9 @@ class InputScheduleController extends Controller
 
         if ($schedule && $schedule->scheduleDetails->count() > 0) {
             foreach ($schedule->scheduleDetails as $detail) {
-                if (isset($defaultHours[$detail->day_of_week])) {
-                    $defaultHours[$detail->day_of_week] = $detail->check_in_time ?? '00:00:00';
+                $dayKey = strtolower(trim((string) $detail->day_of_week));
+                if (isset($defaultHours[$dayKey])) {
+                    $defaultHours[$dayKey] = $detail->check_in_time ?? '00:00:00';
                 }
             }
         }
@@ -239,7 +346,6 @@ class InputScheduleController extends Controller
 
     /**
      * 2. GET /api/schedule/input-schedule/edit/{id}
-     * Mendukung rentang tanggal lintas bulan berdasarkan Master Period (start_date s.d. end_date)
      */
     public function showDetail(Request $request, $id)
     {
@@ -270,7 +376,26 @@ class InputScheduleController extends Controller
             $periodLabel = $startDate->format('F Y');
         }
 
-        $details = $schedule->scheduleDetails->keyBy('day_of_week');
+        // Ambil detail per hari terbaru milik karyawan untuk fallback jika dailyDetails belum ada
+        $latestDetails = ScheduleDetail::whereHas('schedule', function ($q) use ($schedule) {
+            $q->where('employee_id', $schedule->employee_id);
+        })
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $details = collect();
+        foreach ($latestDetails as $det) {
+            $dayKey = strtolower(trim((string) $det->day_of_week));
+            if ($dayKey !== '' && !$details->has($dayKey)) {
+                $details->put($dayKey, $det);
+            }
+        }
+
+        if ($details->isEmpty() && $schedule->scheduleDetails->count() > 0) {
+            $details = $schedule->scheduleDetails->keyBy(fn ($item) => strtolower(trim((string) $item->day_of_week)));
+        }
+
         $dailyDetails = $schedule->dailyDetails->keyBy(function ($item) {
             return Carbon::parse($item->date)->format('Y-m-d');
         });
@@ -299,7 +424,7 @@ class InputScheduleController extends Controller
             $actualLog = $actualAttendances->get($dateStr);
 
             $isWeekend = ($dayOfWeekIndex === 0 || $dayOfWeekIndex === 6);
-            $isLibur = $detail ? (bool) ($detail->is_active === false) : $isWeekend;
+            $isLibur = $detail ? (bool) ($detail->is_active === false || (int) $detail->is_active === 0) : $isWeekend;
 
             $defaultStatus = $isLibur ? 'Libur' : 'Berangkat';
             $status = $dailyDetail?->attendance_status ?? $defaultStatus;
@@ -399,7 +524,7 @@ class InputScheduleController extends Controller
                 $workDays++;
             }
 
-            \App\Models\ScheduleDailyDetail::updateOrCreate(
+            ScheduleDailyDetail::updateOrCreate(
                 [
                     'schedule_id' => $schedule->id,
                     'date'        => $dateStr,
@@ -529,28 +654,11 @@ class InputScheduleController extends Controller
         $subDeptId     = $request->query('sub_department_id');
         $status        = $request->query('status');
 
-        $fileName = 'schedule-period-' . ($period ?? 'all') . '.csv';
+        $fileName = 'schedule-period-' . ($period ?? 'all') . '.xlsx';
 
         return Excel::download(
             new InputScheduleExport($period, $search, $departmentId, $subDeptId, $status),
             $fileName
-        );
-    }
-
-    /**
-     * 7. GET /api/schedule/input-schedule/sample
-     */
-    public function downloadSample(Request $request)
-    {
-        $period = $request->query('period')
-            ?? Period::where('is_active', true)->orderBy('start_date')->value('code')
-            ?? date('Y-m');
-        $fileName = "sample-template-import-schedule-{$period}.csv";
-
-        return Excel::download(
-            new InputScheduleSampleExport($period),
-            $fileName,
-            \Maatwebsite\Excel\Excel::CSV
         );
     }
 
@@ -563,7 +671,7 @@ class InputScheduleController extends Controller
         $period = $request->query('period', $defaultPeriod);
 
         if (!empty($period)) {
-            $this->syncEmployeesForPeriod((string) $period);
+            $this->syncEmployeesForPeriod((string) $period, false);
         }
 
         $query = Schedule::with(['employee.department', 'employee.subDepartment', 'employee.grade', 'dailyDetails'])
@@ -683,7 +791,7 @@ class InputScheduleController extends Controller
         $subDepartment = $request->input('sub_department');
         $grade         = $request->input('grade');
 
-        $fileName = "rekap-jadwalku-period-{$period}.csv";
+        $fileName = "rekap-jadwalku-period-{$period}.xlsx";
 
         return Excel::download(
             new MyScheduleExport(
@@ -700,7 +808,6 @@ class InputScheduleController extends Controller
 
     /**
      * 10. GET /api/schedule/jadwalku/{id}/export
-     * Export jadwal & rekapitulasi harian per karyawan
      */
     public function exportEmployeeSchedule(Request $request, $id)
     {
@@ -715,7 +822,7 @@ class InputScheduleController extends Controller
             ?? $schedule->id
         ));
 
-        $fileName = "rekap-jadwal-{$empCode}-period-{$periodCode}.csv";
+        $fileName = "rekap-jadwal-{$empCode}-period-{$periodCode}.xlsx";
 
         return Excel::download(
             new EmployeeScheduleDetailExport($schedule, $periodCode),

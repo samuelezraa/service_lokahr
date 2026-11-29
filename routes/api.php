@@ -71,7 +71,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Schedule & Jam Kerja Routes (Skema 5-2)
     Route::get('/schedules/export', [ScheduleController::class, 'export']);
-    Route::get('/schedules/download-sample', [ScheduleController::class, 'downloadSample']); 
+
     Route::post('/schedules/import', [ScheduleController::class, 'import']);
     Route::apiResource('schedules', ScheduleController::class);
     Route::apiResource('schedule-details', ScheduleDetailController::class);
@@ -113,3 +113,4 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/log-histories', [LogHistoryController::class, 'index']);
     Route::post('/log-histories', [LogHistoryController::class, 'store']);
 });
+
