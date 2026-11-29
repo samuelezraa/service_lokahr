@@ -202,6 +202,11 @@ class InputScheduleController extends Controller
                 'is_active'               => (bool) $emp->is_active,
             ]);
         }
+
+        $this->applyCustomWorkHoursForDateRange(
+            $startDate->format('Y-m-d'),
+            $endDate->format('Y-m-d')
+        );
     }
 
     /**
@@ -862,4 +867,113 @@ class InputScheduleController extends Controller
 
         return $requestedDeptId !== null && $requestedDeptId !== '' ? (string) $requestedDeptId : null;
     }
+
+
+    /**
+     * Terapkan aturan CustomWorkHour yang aktif ke ScheduleDailyDetail pada rentang tanggal & skema yang cocok.
+     * Tidak menyentuh periode yang sudah ditutup (is_closed).
+     */
+    public function applyCustomWorkHoursForDateRange(string $startDateStr, string $endDateStr, ?string $targetScheme = null): void
+    {
+        $rangeStart = Carbon::parse($startDateStr)->startOfDay();
+        $rangeEnd   = Carbon::parse($endDateStr)->startOfDay();
+
+        $activeCustoms = \App\Models\CustomWorkHour::where('is_active', true)
+            ->whereDate('start_date', '<=', $rangeEnd->format('Y-m-d'))
+            ->whereDate('end_date', '>=', $rangeStart->format('Y-m-d'))
+            ->when($targetScheme, function ($q) use ($targetScheme) {
+                $q->where('work_scheme', $targetScheme);
+            })
+            ->orderByDesc('id')
+            ->get();
+
+        // Cari semua Schedule yang tanggal periodenya beririsan dengan rentang dan belum ditutup
+        $schedules = Schedule::with('dailyDetails')
+            ->whereHas('period', function ($q) use ($rangeStart, $rangeEnd) {
+                $q->where(function ($sub) {
+                    $sub->where('is_closed', false)->orWhereNull('is_closed');
+                })
+                ->whereDate('start_date', '<=', $rangeEnd->format('Y-m-d'))
+                ->whereDate('end_date', '>=', $rangeStart->format('Y-m-d'));
+            })
+            ->get();
+
+        foreach ($schedules as $schedule) {
+            $schScheme = (string) ($schedule->work_scheme ?? '');
+            $updatedAny = false;
+
+            foreach ($schedule->dailyDetails as $daily) {
+                if ($daily->attendance_status === 'Libur') {
+                    continue;
+                }
+
+                $dailyDateStr = Carbon::parse($daily->date)->format('Y-m-d');
+                if ($dailyDateStr < $rangeStart->format('Y-m-d') || $dailyDateStr > $rangeEnd->format('Y-m-d')) {
+                    continue;
+                }
+
+                $matchedCustom = $activeCustoms->first(function ($c) use ($dailyDateStr, $schScheme) {
+                    $cStart = Carbon::parse($c->start_date)->format('Y-m-d');
+                    $cEnd   = Carbon::parse($c->end_date)->format('Y-m-d');
+                    $inRange = ($dailyDateStr >= $cStart && $dailyDateStr <= $cEnd);
+                    if (!$inRange) {
+                        return false;
+                    }
+                    // Cocokkan nama skema (misal "5-2" cocok dengan "Skema 5-2" atau sebaliknya)
+                    $normCustom = strtolower(preg_replace('/^skema\s*/i', '', trim((string) $c->work_scheme)));
+                    $normSch    = strtolower(preg_replace('/^skema\s*/i', '', trim($schScheme)));
+                    return $normCustom === $normSch || strtolower(trim((string) $c->work_scheme)) === strtolower(trim($schScheme));
+                });
+
+                if ($matchedCustom && !empty($matchedCustom->clock_in)) {
+                    $newIn = $matchedCustom->clock_in;
+                    $newOut = $daily->scheduled_check_out;
+                    if (
+                        !empty($daily->scheduled_check_in)
+                        && $daily->scheduled_check_in !== '00:00:00'
+                        && !empty($daily->scheduled_check_out)
+                        && $daily->scheduled_check_out !== '00:00:00'
+                    ) {
+                        try {
+                            $oldInCarbon     = Carbon::createFromFormat('H:i:s', substr($daily->scheduled_check_in, 0, 8));
+                            $oldOutCarbon    = Carbon::createFromFormat('H:i:s', substr($daily->scheduled_check_out, 0, 8));
+                            $durationMinutes = max(0, $oldInCarbon->diffInMinutes($oldOutCarbon, false));
+                            $newInCarbon     = Carbon::createFromFormat('H:i:s', substr($newIn, 0, 8));
+                            $newOut          = $newInCarbon->copy()->addMinutes($durationMinutes > 0 ? $durationMinutes : 540)->format('H:i:s');
+                        } catch (\Exception $e) {
+                            $newOut = $daily->scheduled_check_out;
+                        }
+                    }
+
+                    $customDesc = trim((string) ($matchedCustom->description ?? ''));
+                    $currentNotes = trim((string) ($daily->notes ?? ''));
+                    $nextNotes = $daily->notes;
+
+                    if ($customDesc !== '' && ($currentNotes === '' || $currentNotes === '-')) {
+                        $nextNotes = $customDesc;
+                    }
+
+                    $daily->update([
+                        'scheduled_check_in'  => $newIn,
+                        'scheduled_check_out' => $newOut,
+                        'notes'               => $nextNotes,
+                    ]);
+                    $updatedAny = true;
+                }
+            }
+
+            if ($updatedAny) {
+                $actualDaily = ScheduleDailyDetail::where('schedule_id', $schedule->id)->get();
+                $schedule->update([
+                    'work_days'   => $actualDaily->whereNotIn('attendance_status', ['Libur', 'PH', 'Izin', 'Cuti'])->count(),
+                    'off_days'    => $actualDaily->where('attendance_status', 'Libur')->count(),
+                    'ph_days'     => $actualDaily->where('attendance_status', 'PH')->count(),
+                    'permit_days' => $actualDaily->where('attendance_status', 'Izin')->count(),
+                    'leave_days'  => $actualDaily->where('attendance_status', 'Cuti')->count(),
+                ]);
+            }
+        }
+    }
+
+    
 }
