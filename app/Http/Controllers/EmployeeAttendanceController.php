@@ -612,4 +612,6 @@ class EmployeeAttendanceController extends Controller
             'message' => 'Data Absensi Karyawan berhasil disimpan!',
         ]);
     }
+
+    
 }
