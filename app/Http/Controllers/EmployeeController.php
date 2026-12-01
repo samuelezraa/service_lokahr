@@ -12,6 +12,7 @@ use App\Exports\EmployeeExport;
 use App\Imports\EmployeeImport;
 use App\Exports\EmployeeSampleExport;
 use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Validation\Rule;
 
 class EmployeeController extends Controller
 {
@@ -182,7 +183,13 @@ class EmployeeController extends Controller
 
         $validated = $request->validate([
             'employee_id' => 'required|string|digits_between:1,6|unique:employees,employee_id,' . $employee->id,
-            'nip' => ['required', 'string', 'max:12', 'regex:/^\d{2}-\d{4}-\d{2,4}$/', 'unique:employees,nip'], // tambahkan ,$employee->id di update()
+            'nip' => [
+            'required',
+            'string',
+            'max:12',
+            'regex:/^\d{2}-\d{4}-\d{2,4}$/',
+            Rule::unique('employees', 'nip')->ignore($employee->id),
+        ],
             'full_name'               => 'required|string|max:255',
             'email'                   => ['nullable', 'string', 'max:255', 'email:rfc', 'regex:/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/', 'unique:employees,email,' . $employee->id],
             'phone'                   => ['required', 'string', 'max:14', 'regex:/^(08|8|62)\d+$/'],
